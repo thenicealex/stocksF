@@ -127,3 +127,95 @@ func contains(list []string, s string) bool {
 	}
 	return false
 }
+
+func TestAlertRulesPersistAndDisarm(t *testing.T) {
+	s, err := OpenAt(filepath.Join(t.TempDir(), "config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Update(func(c *Config) {
+		c.SetAlert(Alert{Symbol: " aapl ", Direction: "Above", Target: 400})
+		c.SetAlert(Alert{Symbol: "AAPL", Direction: "below", Target: 999})
+		c.SetAlert(Alert{Symbol: "NVDA", Direction: "sideways", Target: 10}) // invalid
+		c.SetAlert(Alert{Symbol: "NVDA", Direction: "above", Target: -1})    // invalid
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got := s.Config()
+	if len(got.Alerts) != 1 || got.Alerts[0].Symbol != "AAPL" ||
+		got.Alerts[0].Direction != AlertBelow || got.Alerts[0].Target != 999 || !got.Alerts[0].Armed {
+		t.Fatalf("alerts = %+v", got.Alerts)
+	}
+	if a, ok := got.Alert("AAPL"); !ok || !a.Armed {
+		t.Fatal("Alert lookup failed")
+	}
+	if err := s.Update(func(c *Config) {
+		if !c.DisarmAlert("AAPL") {
+			t.Fatal("DisarmAlert should report a change")
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if a, _ := s.Config().Alert("AAPL"); a.Armed {
+		t.Fatal("one-shot alert should be disarmed after triggering")
+	}
+	again, err := OpenAt(s.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a, ok := again.Config().Alert("AAPL"); !ok || a.Armed {
+		t.Fatalf("disarmed state not persisted: %+v %v", a, ok)
+	}
+	if err := again.Update(func(c *Config) { c.RemoveAlert("AAPL") }); err != nil {
+		t.Fatal(err)
+	}
+	if len(again.Config().Alerts) != 0 {
+		t.Fatal("RemoveAlert failed")
+	}
+}
+
+func TestAlertRemovedWithSymbol(t *testing.T) {
+	c := Default()
+	c.SetAlert(Alert{Symbol: "AAPL", Direction: AlertAbove, Target: 300})
+	if len(c.Alerts) != 1 {
+		t.Fatal("alert not set")
+	}
+	c.Remove("AAPL")
+	if len(c.Alerts) != 0 {
+		t.Fatalf("orphan alert left behind: %+v", c.Alerts)
+	}
+}
+
+func TestMoveSymbolOrdering(t *testing.T) {
+	c := Default()
+	first := c.Watchlist[0]
+	if c.MoveSymbol(first, -1) {
+		t.Fatal("cannot move the first symbol up")
+	}
+	if !c.MoveSymbol(first, 1) {
+		t.Fatal("move down failed")
+	}
+	if c.Watchlist[1] != first || c.Watchlist[0] != "NVDA" {
+		t.Fatalf("order = %v", c.Watchlist)
+	}
+	if !c.MoveSymbol(first, -1) || c.Watchlist[0] != first {
+		t.Fatalf("move up failed: %v", c.Watchlist)
+	}
+	last := c.Watchlist[len(c.Watchlist)-1]
+	if c.MoveSymbol(last, 1) || c.MoveSymbol("NOPE", -1) {
+		t.Fatal("out-of-range or unknown moves must be rejected")
+	}
+}
+
+func TestV02DefaultsNormalize(t *testing.T) {
+	c := Default()
+	if c.RotateTray || c.LaunchAtLogin || c.RotationSeconds != 5 {
+		t.Fatalf("unexpected v0.2 defaults: %+v", c)
+	}
+	c.RotationSeconds = 9999
+	c.Alerts = []Alert{{Symbol: " aapl ", Direction: "ABOVE", Target: 200}, {Symbol: "", Direction: "above", Target: 10}}
+	c.Normalize()
+	if c.RotationSeconds != 5 || len(c.Alerts) != 1 || c.Alerts[0].Symbol != "AAPL" {
+		t.Fatalf("normalize = %+v", c)
+	}
+}

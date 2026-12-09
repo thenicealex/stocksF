@@ -2,7 +2,10 @@ package market
 
 import (
 	"context"
+	"log"
 	"net/http"
+	"os"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -13,19 +16,21 @@ const (
 	perSymbolTimeout     = 10 * time.Second
 	refreshTimeout       = 25 * time.Second
 	rateLimitBackoff     = 30 * time.Second
+	maxThrottleBackoff   = 5 * time.Minute
 )
 
 // Engine fetches every instrument concurrently and publishes immutable
 // snapshots. All of its state is guarded; nothing here touches the UI.
 type Engine struct {
-	mu           sync.RWMutex
-	snap         Snapshot
-	symbols      []string // watchlist + converter rate symbols, de-duplicated
-	watchlist    []string
-	interval     time.Duration
-	subs         []func(Snapshot)
-	fetcher      Fetcher
-	backoffUntil time.Time
+	mu                   sync.RWMutex
+	snap                 Snapshot
+	symbols              []string // watchlist + converter rate symbols, de-duplicated
+	watchlist            []string
+	interval             time.Duration
+	subs                 []func(Snapshot)
+	fetcher              Fetcher
+	backoffUntil         time.Time
+	consecutiveThrottles int
 
 	refreshMu sync.Mutex // one refresh at a time
 }
@@ -124,7 +129,7 @@ func (e *Engine) Subscribe(fn func(Snapshot)) {
 // Run refreshes once immediately, then on the configured interval until
 // ctx is cancelled. It is meant to be started in its own goroutine.
 func (e *Engine) Run(ctx context.Context) {
-	e.Refresh(ctx)
+	e.refresh(ctx, true)
 	current := e.Interval()
 	ticker := time.NewTicker(current)
 	defer ticker.Stop()
@@ -134,7 +139,7 @@ func (e *Engine) Run(ctx context.Context) {
 			return
 		case <-ticker.C:
 		}
-		e.Refresh(ctx)
+		e.refresh(ctx, true)
 		if d := e.Interval(); d != current {
 			current = d
 			ticker.Reset(current)
@@ -142,16 +147,22 @@ func (e *Engine) Run(ctx context.Context) {
 	}
 }
 
-// Refresh performs one concurrent fetch pass. Overlapping calls are
-// dropped rather than queued, so a manual refresh never piles up work.
-func (e *Engine) Refresh(ctx context.Context) {
+// Refresh performs one concurrent fetch pass. It is the manual trigger, so
+// it deliberately ignores the automatic throttle backoff: pressing Refresh
+// always gets one attempt. Overlapping calls are dropped rather than queued.
+func (e *Engine) Refresh(ctx context.Context) { e.refresh(ctx, false) }
+
+// refresh is the shared implementation. respectBackoff applies only to the
+// automatic ticker; a sustained 403/429 geo block escalates the pause so a
+// menu bar agent stays idle instead of hammering the endpoint every minute.
+func (e *Engine) refresh(ctx context.Context, respectBackoff bool) {
 	if !e.refreshMu.TryLock() {
 		return
 	}
 	defer e.refreshMu.Unlock()
 
 	e.mu.RLock()
-	if time.Now().Before(e.backoffUntil) {
+	if respectBackoff && time.Now().Before(e.backoffUntil) {
 		e.mu.RUnlock()
 		return
 	}
@@ -199,14 +210,14 @@ func (e *Engine) Refresh(ctx context.Context) {
 
 	bySymbol := make(map[string]Quote, len(symbols))
 	errors := 0
-	rateLimited := false
+	throttled := false
 	now := time.Now()
 	for r := range results {
 		q := r.quote
 		if r.err != nil || !validPrice(q.Price) {
 			errors++
 			if isRateLimit(r.err) {
-				rateLimited = true
+				throttled = true
 			}
 			if cached, ok := previous.BySymbol[r.symbol]; ok {
 				cached.Stale = true
@@ -246,10 +257,38 @@ func (e *Engine) Refresh(ctx context.Context) {
 		Offline:  len(symbols) > 0 && errors == len(symbols),
 	}
 
+	// Opt-in diagnostics for a headless menu bar app: STOCKSF_DEBUG logs
+	// which feeds failed on each refresh, so a rate-limit burst is easy to
+	// tell apart from a parsing regression.
+	if errors > 0 && os.Getenv("STOCKSF_DEBUG") != "" {
+		log.Printf("stocksF: %d/%d quotes failed", errors, len(symbols))
+		failed := make([]string, 0, errors)
+		for sym, q := range bySymbol {
+			if q.Stale {
+				failed = append(failed, sym+"="+q.Err)
+			}
+		}
+		sort.Strings(failed)
+		for _, line := range failed {
+			log.Printf("stocksF:   %s", line)
+		}
+	}
+
 	e.mu.Lock()
 	e.snap = snap.Clone()
-	if rateLimited {
-		e.backoffUntil = now.Add(rateLimitBackoff)
+	// A systemic failure is an explicit 403/429 or more than half the
+	// instruments failing (timeouts during a geo block look like that).
+	// One bad symbol alone must not pause the whole agent.
+	systemic := throttled || errors >= (len(symbols)+1)/2
+	switch {
+	case errors == 0:
+		e.consecutiveThrottles = 0
+		e.backoffUntil = time.Time{}
+	case systemic:
+		e.consecutiveThrottles++
+		shift := min(e.consecutiveThrottles-1, 4)
+		backoff := min(rateLimitBackoff*time.Duration(1<<shift), maxThrottleBackoff)
+		e.backoffUntil = now.Add(backoff)
 	}
 	subs := make([]func(Snapshot), len(e.subs))
 	copy(subs, e.subs)
@@ -260,12 +299,16 @@ func (e *Engine) Refresh(ctx context.Context) {
 	}
 }
 
+// isRateLimit covers both explicit rate limiting (429) and Yahoo's
+// intermittent mainland-China geo block (403), which behaves the same way:
+// retrying immediately never helps, backing off does.
 func isRateLimit(err error) bool {
 	if err == nil {
 		return false
 	}
 	s := err.Error()
-	return strings.Contains(s, "429") || strings.Contains(s, "rate limited")
+	return strings.Contains(s, "429") || strings.Contains(s, "rate limited") ||
+		strings.Contains(s, "HTTP 403")
 }
 
 func errorText(err error) string {

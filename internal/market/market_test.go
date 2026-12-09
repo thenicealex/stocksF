@@ -488,3 +488,349 @@ func TestLiveEndpoints(t *testing.T) {
 			len(q.History[Range1D].Points), len(q.History[Range1W].Points), len(q.History[Range1M].Points))
 	}
 }
+
+func TestSessionFromPeriods(t *testing.T) {
+	base := time.Date(2026, 12, 9, 14, 0, 0, 0, time.UTC).Unix()
+	p := TradingPeriods{
+		Pre:     TradingPeriod{Start: base, End: base + 3600},
+		Regular: TradingPeriod{Start: base + 3600, End: base + 3600*7},
+		Post:    TradingPeriod{Start: base + 3600*7, End: base + 3600*11},
+	}
+	cases := []struct {
+		at   int64
+		want Session
+	}{
+		{base + 60, SessionPre},
+		{base + 3600 + 60, SessionRegular},
+		{base + 3600*7 + 60, SessionAfter},
+		{base + 3600*12, SessionClosed},
+		{base - 3600, SessionClosed},
+	}
+	for _, tc := range cases {
+		got := SessionFromPeriods(time.Unix(tc.at, 0), p)
+		if got != tc.want {
+			t.Errorf("at %d: session %q, want %q", tc.at, got, tc.want)
+		}
+	}
+	// Degenerate pre/post windows + a ~24h regular window = 24h market.
+	day := TradingPeriods{
+		Regular: TradingPeriod{Start: base - 3600, End: base - 3600 + 86340},
+	}
+	if got := SessionFromPeriods(time.Unix(base+40000, 0), day); got != SessionRegular {
+		t.Errorf("24h market session = %q", got)
+	}
+	if got := SessionFromPeriods(time.Unix(base, 0), TradingPeriods{}); got != SessionRegular {
+		t.Errorf("missing metadata should degrade to Regular, got %q", got)
+	}
+	if !SessionRegular.IsOpen() || SessionClosed.IsOpen() {
+		t.Fatal("IsOpen semantics wrong")
+	}
+}
+
+func TestQuoteTypeAndFeedSymbolMapping(t *testing.T) {
+	cases := []struct {
+		qt, sym string
+		want    Category
+	}{
+		{"EQUITY", "AAPL", CategoryStocks},
+		{"ETF", "SPY", CategoryStocks},
+		{"INDEX", "^GSPC", CategoryIndices},
+		{"FUTURE", "GC=F", CategoryCommodities},
+		{"CURRENCY", "CNY=X", CategoryForex},
+		{"CRYPTOCURRENCY", "BTC-USD", CategoryCrypto},
+		{"MUTUALFUND", "VFIAX", CategoryStocks},
+	}
+	for _, tc := range cases {
+		if got := MapQuoteType(tc.qt, tc.sym); got != tc.want {
+			t.Errorf("MapQuoteType(%q,%q) = %q, want %q", tc.qt, tc.sym, got, tc.want)
+		}
+	}
+	feeds := map[string]string{
+		"BTC-USD": "BTCUSDT", "ETH-USD": "ETHUSDT", "^SPX": "^GSPC",
+		"CNY=X": "USDCNY=X", "JPY=X": "USDJPY=X", "GC=F": "GC=F",
+		"EURUSD=X": "EURUSD=X", "AAPL": "AAPL",
+	}
+	for in, want := range feeds {
+		if got := FeedSymbolFor(in); got != want {
+			t.Errorf("FeedSymbolFor(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestLocalSearchCoversFiveAssetClasses(t *testing.T) {
+	for _, q := range []string{"AAPL", "GOLD", "SPX", "USD/CNY", "BTC"} {
+		results := LocalSearch(q, 8)
+		if len(results) == 0 {
+			t.Errorf("LocalSearch(%q) returned nothing", q)
+		}
+	}
+	seen := map[Category]bool{}
+	for _, r := range LocalSearch("", 0) {
+		_ = r
+	}
+	for _, q := range []string{"A", "G", "^", "=F", "=X", "USD"} {
+		for _, r := range LocalSearch(q, 100) {
+			seen[r.Category] = true
+			if r.Symbol == "" || r.Name == "" || r.Category == "" {
+				t.Fatalf("incomplete local result %+v", r)
+			}
+		}
+	}
+	if len(seen) != 5 {
+		t.Fatalf("local catalog must cover all five classes, got %v", seen)
+	}
+	if got := LocalSearch("AAPL", 3); len(got) > 3 {
+		t.Fatalf("limit ignored: %d", len(got))
+	}
+}
+
+func TestRegisterInstrument(t *testing.T) {
+	const sym = "ZZTESTONLY"
+	if got := DisplayName(sym); got != sym {
+		t.Fatalf("unregistered name = %q", got)
+	}
+	RegisterInstrument(sym, "Zed Test Industries", "EUR", CategoryIndices)
+	if got := DisplayName(sym); got != "Zed Test Industries" {
+		t.Fatalf("DisplayName = %q", got)
+	}
+	if got := Classify(sym); got != CategoryIndices {
+		t.Fatalf("Classify = %q", got)
+	}
+	if got := Currency(sym); got != "EUR" {
+		t.Fatalf("Currency = %q", got)
+	}
+}
+
+func TestAlertCrossedIgnoresStaleAndInvalid(t *testing.T) {
+	s := Snapshot{BySymbol: map[string]Quote{"AAPL": {Price: 210, Stale: false}}}
+	if ok, p := AlertCrossed(s, "AAPL", "above", 200); !ok || p != 210 {
+		t.Fatalf("above threshold should cross: %v %v", ok, p)
+	}
+	if ok, _ := AlertCrossed(s, "AAPL", "above", 300); ok {
+		t.Fatal("above threshold must not cross below target")
+	}
+	if ok, _ := AlertCrossed(s, "AAPL", "below", 250); !ok {
+		t.Fatal("below threshold should cross")
+	}
+	if ok, _ := AlertCrossed(s, "AAPL", "below", 200); ok {
+		t.Fatal("price above a below-threshold must not cross")
+	}
+	if ok, _ := AlertCrossed(s, "AAPL", "sideways", 200); ok {
+		t.Fatal("invalid direction must not fire")
+	}
+	stale := Snapshot{BySymbol: map[string]Quote{"AAPL": {Price: 999, Stale: true}}}
+	if ok, _ := AlertCrossed(stale, "AAPL", "above", 1); ok {
+		t.Fatal("offline sample prices must never trigger an alert")
+	}
+}
+
+func TestSearchSymbolsParsesAndFallsBackOffline(t *testing.T) {
+	body := `{"count":2,"quotes":[` +
+		`{"exchange":"CCC","shortname":"Bitcoin USD","quoteType":"CRYPTOCURRENCY","symbol":"BTC-USD","score":1064323.2,"typeDisp":"Cryptocurrency","longname":"Bitcoin USD","exchDisp":"CCC","isYahooFinance":true},` +
+		`{"exchange":"NMS","shortname":"Apple Inc.","quoteType":"EQUITY","symbol":"AAPL","score":50000,"typeDisp":"Equity","longname":"Apple Inc.","exchDisp":"NASDAQ","isYahooFinance":true}]}`
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if !strings.Contains(r.URL.Path, "/v1/finance/search") || r.URL.Query().Get("q") != "btc" {
+			t.Errorf("unexpected search URL %s", r.URL)
+		}
+		return jsonResponse(body), nil
+	})}
+	got, offline, err := SearchSymbols(context.Background(), client, "btc")
+	if err != nil || offline || len(got) != 2 {
+		t.Fatalf("live search = %+v, offline %v, err %v", got, offline, err)
+	}
+	if got[0].Symbol != "BTCUSDT" || got[0].Category != CategoryCrypto || got[0].Name != "Bitcoin USD" {
+		t.Fatalf("first hit = %+v", got[0])
+	}
+	if got[1].Symbol != "AAPL" || got[1].ExchDisp != "NASDAQ" {
+		t.Fatalf("second hit = %+v", got[1])
+	}
+
+	blocked := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusTooManyRequests,
+			Body: io.NopCloser(strings.NewReader("Too Many Requests")), Header: http.Header{}}, nil
+	})}
+	got, offline, err = SearchSymbols(context.Background(), blocked, "gold")
+	if err != nil || !offline || len(got) == 0 {
+		t.Fatalf("429 should fall back to the local catalog: %+v, offline %v, err %v", got, offline, err)
+	}
+	if got[0].Symbol != "GC=F" {
+		t.Fatalf("offline gold hit = %+v", got[0])
+	}
+}
+
+func TestYahooSessionMetadataParsed(t *testing.T) {
+	now := time.Date(2026, 12, 9, 15, 0, 0, 0, time.UTC)
+	base := now.Unix()
+	ts := now.Add(-time.Hour).Unix()
+	body := fmt.Sprintf(`{"chart":{"result":[{"meta":{"symbol":"AAPL","regularMarketPrice":354.05,"previousClose":349.46,"currency":"USD","fullExchangeName":"NasdaqGS","regularMarketTime":%d,"currentTradingPeriod":{"pre":{"start":%d,"end":%d},"regular":{"start":%d,"end":%d},"post":{"start":%d,"end":%d}}},"timestamp":[%d],"indicators":{"quote":[{"close":[350]}]}}],"error":null}}`,
+		base, base-7200, base-3600, base-3600, base+3600, base+3600, base+7200, ts)
+	client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return jsonResponse(body), nil
+	})}
+	f := NewHTTPFetcher(client)
+	f.Now = func() time.Time { return now }
+	q, err := f.Fetch(context.Background(), "AAPL")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if q.Session != SessionRegular || q.Exchange != "NasdaqGS" ||
+		q.ReferencePrice != 349.46 || q.OpenPrice <= 0 {
+		t.Fatalf("v0.2 metadata = %+v", q)
+	}
+}
+
+// TestLiveSearch is an opt-in smoke test; skipped by default so the unit
+// suite never depends on the Yahoo search endpoint being reachable.
+func TestLiveSearch(t *testing.T) {
+	if os.Getenv("STOCKSF_LIVE") == "" {
+		t.Skip("set STOCKSF_LIVE=1 to probe the live search endpoint")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	got, offline, err := SearchSymbols(ctx, nil, "nvidia")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) == 0 {
+		t.Fatal("no results and no offline fallback")
+	}
+	t.Logf("offline=%v first=%+v", offline, got[0])
+}
+
+// TestLiveEngine is an opt-in diagnostic for the full concurrent refresh.
+// It reports per-symbol errors so rate limiting is distinguishable from a
+// parsing regression. Skipped by default.
+func TestLiveEngine(t *testing.T) {
+	if os.Getenv("STOCKSF_LIVE") == "" {
+		t.Skip("set STOCKSF_LIVE=1 to probe the live engine")
+	}
+	e := New(time.Minute, nil)
+	e.SetSymbols([]string{"AAPL", "NVDA", "^GSPC", "GC=F", "USDCNY=X", "BTCUSDT"})
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	e.Refresh(ctx)
+	s := e.Snapshot()
+	t.Logf("errors=%d offline=%v quotes=%d bySymbol=%d", s.Errors, s.Offline, len(s.Quotes), len(s.BySymbol))
+	for _, q := range s.Quotes {
+		t.Logf("%-9s price=%10.4f stale=%v err=%q", q.Symbol, q.Price, q.Stale, q.Err)
+	}
+}
+
+// throttleFetcher always reports a 403 geo block and counts calls, so the
+// escalating backoff can be verified without touching the network.
+type throttleFetcher struct {
+	mu    sync.Mutex
+	calls int
+}
+
+func (f *throttleFetcher) Fetch(context.Context, string) (Quote, error) {
+	f.mu.Lock()
+	f.calls++
+	f.mu.Unlock()
+	return Quote{}, errors.New("HTTP 403")
+}
+
+func (f *throttleFetcher) count() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls
+}
+
+func TestThrottleBackoffEscalatesAndManualRefreshBypasses(t *testing.T) {
+	f := &throttleFetcher{}
+	e := New(time.Minute, &http.Client{})
+	e.SetFetcher(f)
+	e.SetSymbols([]string{"AAPL"})
+	ctx := context.Background()
+
+	backoff := func() time.Duration {
+		e.mu.RLock()
+		defer e.mu.RUnlock()
+		return time.Until(e.backoffUntil)
+	}
+	e.mu.RLock()
+	perRefresh := len(e.symbols) // watchlist + always-fetched FX/crypto rates
+	e.mu.RUnlock()
+	prev := time.Duration(0)
+	for i := 0; i < 4; i++ {
+		// Manual Refresh ignores the backoff, so each call really fetches
+		// and the pause grows 30s → 60s → 120s → 240s.
+		before := f.count()
+		e.Refresh(ctx)
+		if got := f.count() - before; got != perRefresh {
+			t.Fatalf("attempt %d: %d fetches, want %d (manual refresh must bypass backoff)", i, got, perRefresh)
+		}
+		got := backoff()
+		if got <= prev {
+			t.Fatalf("attempt %d: backoff %v did not grow from %v", i, got, prev)
+		}
+		if got > maxThrottleBackoff+time.Second {
+			t.Fatalf("backoff %v exceeds the cap", got)
+		}
+		prev = got
+	}
+
+	// Automatic ticker refreshes are suppressed while the pause is active.
+	before := f.count()
+	e.refresh(ctx, true)
+	if f.count() != before {
+		t.Fatal("automatic refresh should be skipped during backoff")
+	}
+
+	// A healthy refresh clears the escalation and the pause.
+	e.SetFetcher(&fakeFetcher{fail: map[string]bool{}})
+	e.Refresh(ctx)
+	e.mu.RLock()
+	cleared, n := e.backoffUntil.IsZero(), e.consecutiveThrottles
+	e.mu.RUnlock()
+	if !cleared || n != 0 {
+		t.Fatalf("success should clear the throttle: zero=%v count=%d", cleared, n)
+	}
+}
+
+type timeoutFetcher struct{}
+
+func (timeoutFetcher) Fetch(context.Context, string) (Quote, error) {
+	return Quote{}, context.DeadlineExceeded
+}
+
+// partialFetcher fails a single symbol with a plain (non-429) error.
+type partialFetcher struct{}
+
+func (partialFetcher) Fetch(_ context.Context, sym string) (Quote, error) {
+	if sym == "AAPL" {
+		return Quote{}, errors.New("symbol not found")
+	}
+	q := DemoQuote(sym, time.Now())
+	q.Stale, q.Err = false, ""
+	return q, nil
+}
+
+func TestSystemicFailuresBackOffButOneBadSymbolDoesNot(t *testing.T) {
+	ctx := context.Background()
+	e := New(time.Minute, &http.Client{})
+	e.SetFetcher(timeoutFetcher{})
+	e.SetSymbols([]string{"AAPL"})
+	e.Refresh(ctx)
+	e.mu.RLock()
+	timeoutBackoff := e.backoffUntil
+	e.mu.RUnlock()
+	if timeoutBackoff.IsZero() {
+		t.Fatal("a full round of timeouts must trigger the backoff")
+	}
+
+	e2 := New(time.Minute, &http.Client{})
+	e2.SetFetcher(partialFetcher{})
+	e2.SetSymbols([]string{"AAPL"})
+	e2.Refresh(ctx)
+	e2.mu.RLock()
+	singleBackoff := e2.backoffUntil
+	e2.mu.RUnlock()
+	if !singleBackoff.IsZero() {
+		t.Fatal("one failing symbol must not pause the whole agent")
+	}
+	s := e2.Snapshot()
+	if s.Errors != 1 || s.Offline {
+		t.Fatalf("partial failure = errors %d offline %v", s.Errors, s.Offline)
+	}
+}

@@ -187,11 +187,17 @@ type yahooResponse struct {
 	Chart struct {
 		Result []struct {
 			Meta struct {
-				Symbol             string  `json:"symbol"`
-				Currency           string  `json:"currency"`
-				RegularMarketPrice float64 `json:"regularMarketPrice"`
-				ChartPreviousClose float64 `json:"chartPreviousClose"`
-				PreviousClose      float64 `json:"previousClose"`
+				Symbol               string         `json:"symbol"`
+				Currency             string         `json:"currency"`
+				RegularMarketPrice   float64        `json:"regularMarketPrice"`
+				ChartPreviousClose   float64        `json:"chartPreviousClose"`
+				PreviousClose        float64        `json:"previousClose"`
+				RegularMarketTime    int64          `json:"regularMarketTime"`
+				ExchangeName         string         `json:"exchangeName"`
+				FullExchangeName     string         `json:"fullExchangeName"`
+				ExchangeTimezone     string         `json:"exchangeTimezoneName"`
+				HasPrePostMarket     bool           `json:"hasPrePostMarketData"`
+				CurrentTradingPeriod TradingPeriods `json:"currentTradingPeriod"`
 			} `json:"meta"`
 			Timestamp  []int64 `json:"timestamp"`
 			Indicators struct {
@@ -267,7 +273,13 @@ func (f *HTTPFetcher) fetchYahoo(ctx context.Context, symbol string, now time.Ti
 			reference = series.Points[0].Value
 		}
 	}
-	return buildQuote(symbol, price, reference, series, now), nil
+	q := buildQuote(symbol, price, reference, series, now)
+	q.Session = SessionFromPeriods(now, r.Meta.CurrentTradingPeriod)
+	q.Exchange = r.Meta.FullExchangeName
+	if q.Exchange == "" {
+		q.Exchange = r.Meta.ExchangeName
+	}
+	return q, nil
 }
 
 func (f *HTTPFetcher) fetchBinance(ctx context.Context, symbol string, now time.Time) (Quote, error) {
@@ -317,7 +329,10 @@ func (f *HTTPFetcher) fetchBinance(ctx context.Context, symbol string, now time.
 	if len(day.Points) > 0 {
 		reference = day.Points[0].Value
 	}
-	return buildQuote(symbol, price, reference, series, now), nil
+	quote := buildQuote(symbol, price, reference, series, now)
+	quote.Session = SessionRegular // crypto trades 24/7
+	quote.Exchange = "Binance"
+	return quote, nil
 }
 
 // withLiveTick ends the series at "now". Yahoo's 24h instruments (forex,
@@ -355,6 +370,10 @@ func buildQuote(symbol string, price, reference float64, series Series, now time
 	if reference > 0 {
 		pct = change / reference * 100
 	}
+	open := price
+	if len(day.Points) > 0 {
+		open = day.Points[0].Value
+	}
 	return Quote{
 		Symbol:    symbol,
 		Name:      DisplayName(symbol),
@@ -369,7 +388,10 @@ func buildQuote(symbol string, price, reference float64, series Series, now time
 			Range1W: week,
 			Range1M: month,
 		},
-		Updated: now,
+		Updated:        now,
+		Session:        SessionRegular,
+		ReferencePrice: reference,
+		OpenPrice:      open,
 	}
 }
 
@@ -413,6 +435,8 @@ func DemoQuote(symbol string, now time.Time) Quote {
 		reference = day.Points[0].Value
 	}
 	q := buildQuote(symbol, price, reference, series, now)
+	q.Session = SessionClosed // sample data has no real session
+	q.Exchange = "Offline sample"
 	q.Stale = true
 	q.Err = "offline sample data"
 	return q

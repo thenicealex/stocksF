@@ -33,6 +33,8 @@ func main() {
 	mygo.App.SetActivationPolicy(mygo.ActivationPolicyAccessory)
 	// Closing the flyout must not terminate the agent.
 	mygo.App.OnWindowAllClosed(func() {})
+	// Clicking a price-alert notification reveals the flyout.
+	mygo.App.OnNotificationClick(func(string) { app.Reveal() })
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

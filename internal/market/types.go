@@ -8,6 +8,7 @@ import (
 	"math"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -28,6 +29,22 @@ const (
 	Range1W = "1W"
 	Range1M = "1M"
 )
+
+// Session is the market session a quote belongs to. Yahoo's v8 chart meta
+// has no marketState field, so it is derived from currentTradingPeriod.
+type Session string
+
+const (
+	SessionRegular Session = "Regular"
+	SessionPre     Session = "Pre-Market"
+	SessionAfter   Session = "After-Hours"
+	SessionClosed  Session = "Closed"
+)
+
+// IsOpen reports whether the instrument is trading right now.
+func (s Session) IsOpen() bool {
+	return s == SessionRegular || s == SessionPre || s == SessionAfter
+}
 
 var categoryOrder = []Category{
 	CategoryStocks, CategoryIndices, CategoryCommodities, CategoryForex, CategoryCrypto,
@@ -77,6 +94,65 @@ var catalog = map[string]instrument{
 	"ETHUSDT":  {"Ethereum / Tether", "USDT", CategoryCrypto},
 	"SOLUSDT":  {"Solana / Tether", "USDT", CategoryCrypto},
 	"BNBUSDT":  {"BNB / Tether", "USDT", CategoryCrypto},
+	"AMD":      {"Advanced Micro Devices", "USD", CategoryStocks},
+	"INTC":     {"Intel Corp.", "USD", CategoryStocks},
+	"NFLX":     {"Netflix Inc.", "USD", CategoryStocks},
+	"JPM":      {"JPMorgan Chase", "USD", CategoryStocks},
+	"V":        {"Visa Inc.", "USD", CategoryStocks},
+	"WMT":      {"Walmart Inc.", "USD", CategoryStocks},
+	"COST":     {"Costco Wholesale", "USD", CategoryStocks},
+	"AMDUSDT":  {"AMD / Tether", "USDT", CategoryCrypto},
+	"XRPUSDT":  {"XRP / Tether", "USDT", CategoryCrypto},
+	"DOGEUSDT": {"Dogecoin / Tether", "USDT", CategoryCrypto},
+	"USDCAD=X": {"USD / CAD", "CAD", CategoryForex},
+	"AUDUSD=X": {"AUD / USD", "USD", CategoryForex},
+	"^VIX":     {"CBOE Volatility Index", "USD", CategoryIndices},
+	"^RUT":     {"Russell 2000", "USD", CategoryIndices},
+	"ZC=F":     {"Corn Futures", "USD", CategoryCommodities},
+	"KC=F":     {"Coffee Futures", "USD", CategoryCommodities},
+}
+
+// discovered holds instruments the user picked from live symbol search.
+// It is guarded because the search runs on a goroutine while the view and
+// the engine read names and categories on the main thread.
+var discovered = struct {
+	sync.RWMutex
+	m map[string]instrument
+}{m: make(map[string]instrument)}
+
+// RegisterInstrument teaches the catalog about a symbol found via search,
+// so its full name and asset class show up in the watchlist immediately.
+func RegisterInstrument(symbol, name, currency string, category Category) {
+	symbol = NormalizeSymbol(symbol)
+	if symbol == "" {
+		return
+	}
+	if currency == "" {
+		currency = Currency(symbol)
+	}
+	if category == "" {
+		category = Classify(symbol)
+	}
+	discovered.Lock()
+	discovered.m[symbol] = instrument{name: name, currency: currency, category: category}
+	discovered.Unlock()
+}
+
+func discoveredInstrument(symbol string) (instrument, bool) {
+	discovered.RLock()
+	defer discovered.RUnlock()
+	v, ok := discovered.m[symbol]
+	return v, ok
+}
+
+// lookup prefers a name/category learned from search, then the built-in
+// catalog. It never allocates per frame.
+func lookup(symbol string) (instrument, bool) {
+	if v, ok := discoveredInstrument(symbol); ok {
+		return v, true
+	}
+	v, ok := catalog[symbol]
+	return v, ok
 }
 
 // RateSymbols are fetched on every refresh even when they are not on the
@@ -127,7 +203,7 @@ func NormalizeSymbol(s string) string {
 
 // Classify infers the asset class from the symbol's shape.
 func Classify(symbol string) Category {
-	if known, ok := catalog[symbol]; ok {
+	if known, ok := lookup(symbol); ok {
 		return known.category
 	}
 	switch {
@@ -146,7 +222,7 @@ func Classify(symbol string) Category {
 
 // Currency is the currency the quote's price is denominated in.
 func Currency(symbol string) string {
-	if known, ok := catalog[symbol]; ok {
+	if known, ok := lookup(symbol); ok {
 		return known.currency
 	}
 	if strings.HasSuffix(symbol, "=X") {
@@ -163,7 +239,7 @@ func Currency(symbol string) string {
 
 // DisplayName is a compact human label for a symbol.
 func DisplayName(symbol string) string {
-	if known, ok := catalog[symbol]; ok {
+	if known, ok := lookup(symbol); ok && known.name != "" {
 		return known.name
 	}
 	return symbol
@@ -274,6 +350,13 @@ type Quote struct {
 	Updated   time.Time
 	Stale     bool   // served from the last successful fetch or offline demo data
 	Err       string // last fetch error, empty on success
+
+	// v0.2 metadata: session badge, dashed reference line and the tooltip's
+	// percentage delta from the period open.
+	Session        Session
+	ReferencePrice float64 // previous close / period open
+	OpenPrice      float64 // first sample of the 1D range
+	Exchange       string
 }
 
 // Snapshot is an immutable, thread-safe view of the whole market state.
