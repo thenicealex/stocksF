@@ -7,6 +7,16 @@ for the watchlist, history charts and a multi-currency converter.
 Pure Go, `CGO_ENABLED=0`, and MyGo v0.11.1's native `ui` rendering pipeline
 (Metal). No WebView, HTML, CSS, JavaScript, CGO or third-party GUI toolkit.
 
+<p align="center">
+  <img src="docs/images/menu_bar.png" alt="stocksF in macOS menu bar" width="586" />
+</p>
+
+<p align="center">
+  <img src="docs/images/dark.png" alt="stocksF popover (Dark)" width="360" />
+  &nbsp;&nbsp;&nbsp;
+  <img src="docs/images/light.png" alt="stocksF popover (Light)" width="360" />
+</p>
+
 ## Run
 
 ```sh
