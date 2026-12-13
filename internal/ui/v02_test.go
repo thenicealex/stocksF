@@ -106,7 +106,7 @@ func TestViewCrosshairTooltipAndSessionBadge(t *testing.T) {
 	delta := formatPct(periodDelta(q, point.Value))
 	for _, want := range []string{
 		stamp, price, delta + " vs open",
-		"After-Hours", "NASDAQ", "Flat after-hours", "Price history",
+		"After-Hours", "H 232.00 · L 230.00", "Flat after-hours", "Price history",
 	} {
 		if !tt.HasText(want) {
 			t.Errorf("crosshair/session view missing %q; texts: %v", want, tt.Texts())
@@ -155,9 +155,9 @@ func TestViewAutocompleteDropdownAndPick(t *testing.T) {
 	tt := mui.NewTester(a.view, 420, 720)
 	tt.Frame()
 	for _, want := range []string{
-		"live results", "PLTR", "Palantir Technologies Inc.", "Nasdaq", "Stocks",
-		"^VIX", "CBOE Volatility Index", "Cboe", "Indices",
-		"SOLUSDT", "Solana / Tether", "Binance", "Crypto",
+		"STOCKS", "NASDAQ",
+		"INDICES", "^VIX", "CBOE Volatility Index", "CBOE",
+		"CRYPTO", "SOLUSDT", "Solana / Tether", "BINANCE",
 	} {
 		if !tt.HasText(want) {
 			t.Errorf("dropdown missing %q; texts: %v", want, tt.Texts())
@@ -200,8 +200,8 @@ func TestViewAutocompleteOfflineStatusAndKeyboard(t *testing.T) {
 	a.searchSel = -1
 	tt := mui.NewTester(a.view, 420, 720)
 	tt.Frame()
-	if !tt.HasText("offline suggestions") {
-		t.Fatalf("offline status missing: %v", tt.Texts())
+	if !tt.HasText("STOCKS") {
+		t.Fatalf("dropdown group header missing: %v", tt.Texts())
 	}
 	if err := tt.Click("Symbol"); err != nil {
 		t.Fatalf("focus search box: %v", err)
@@ -226,7 +226,7 @@ func TestViewAutocompleteOfflineStatusAndKeyboard(t *testing.T) {
 	if !a.searchDismissed || a.searchSel != -1 {
 		t.Fatalf("Escape did not dismiss the dropdown: %+v", a)
 	}
-	if tt.HasText("offline suggestions") {
+	if tt.HasText("STOCKS") {
 		t.Errorf("dropdown still visible after Escape: %v", tt.Texts())
 	}
 }
@@ -292,35 +292,41 @@ func TestViewReorderAndRemove(t *testing.T) {
 	if len(before) < 2 || before[0] != "AAPL" || before[1] != "NVDA" {
 		t.Fatalf("unexpected initial watchlist: %v", before)
 	}
+	hoverRow(t, tt, "AAPL")
+	settle(tt)
 	if err := tt.Click("Move AAPL down"); err != nil {
-		t.Fatalf("click down: %v; texts: %v", err, tt.Texts())
+		t.Fatalf("click Move AAPL down: %v; texts: %v", err, tt.Texts())
 	}
 	settle(tt)
 	after := store.Config().Watchlist
 	if after[0] != "NVDA" || after[1] != "AAPL" {
 		t.Fatalf("reorder down failed: %v", after)
 	}
+	nvdaRect, okN := tt.Find("NVDA")
+	aaplRect, okA := tt.Find("AAPL")
+	if !okN || !okA || nvdaRect.Y >= aaplRect.Y {
+		t.Fatalf("visible row order did not update on Move Down: NVDA.Y=%v AAPL.Y=%v", nvdaRect.Y, aaplRect.Y)
+	}
+	hoverRow(t, tt, "AAPL")
+	settle(tt)
 	if err := tt.Click("Move AAPL up"); err != nil {
-		t.Fatalf("click up: %v; texts: %v", err, tt.Texts())
+		t.Fatalf("click Move AAPL up: %v; texts: %v", err, tt.Texts())
 	}
 	settle(tt)
 	if got := store.Config().Watchlist; got[0] != "AAPL" || got[1] != "NVDA" {
 		t.Fatalf("reorder up failed: %v", got)
 	}
+	nvdaRect, _ = tt.Find("NVDA")
+	aaplRect, _ = tt.Find("AAPL")
+	if aaplRect.Y >= nvdaRect.Y {
+		t.Fatalf("visible row order did not update on Move Up: AAPL.Y=%v NVDA.Y=%v", aaplRect.Y, nvdaRect.Y)
+	}
 
-	// Hover the NVDA row to reveal its subtle remove control.
-	if err := tt.Click("NVDA"); err != nil {
-		t.Fatalf("click NVDA row: %v; texts: %v", err, tt.Texts())
-	}
-	if r, ok := tt.Find("NVDA"); ok {
-		tt.Move(r.X+r.W/2, r.Y+r.H/2)
-	}
-	tt.Frame()
-	if !tt.HasText("×") {
-		t.Fatalf("remove control missing after hover: %v", tt.Texts())
-	}
+	// Hover NVDA and click Remove NVDA in the frosted hover overlay pill bar.
+	hoverRow(t, tt, "NVDA")
+	settle(tt)
 	if err := tt.Click("Remove NVDA"); err != nil {
-		t.Fatalf("click remove: %v; texts: %v", err, tt.Texts())
+		t.Fatalf("click Remove NVDA: %v; texts: %v", err, tt.Texts())
 	}
 	settle(tt)
 	if containsSymbol(store.Config().Watchlist, "NVDA") {
@@ -330,8 +336,8 @@ func TestViewReorderAndRemove(t *testing.T) {
 
 func TestRemoveButtonOnlyOnHoveredRow(t *testing.T) {
 	_, _, tt := newHeadless(t)
-	if tt.HasText("×") {
-		t.Fatalf("remove control must be hover-only: %v", tt.Texts())
+	if tt.HasText("Remove NVDA") {
+		t.Fatalf("row action dock must be hover-only: %v", tt.Texts())
 	}
 	r, ok := tt.Find("NVDA")
 	if !ok {
@@ -339,8 +345,10 @@ func TestRemoveButtonOnlyOnHoveredRow(t *testing.T) {
 	}
 	tt.Move(r.X+r.W/2, r.Y+r.H/2)
 	tt.Frame()
-	if !tt.HasText("×") || !tt.HasText("Remove NVDA") {
-		t.Fatalf("hover did not reveal the remove control: %v", tt.Texts())
+	for _, want := range []string{"Pin NVDA", "Move NVDA up", "Move NVDA down", "Alert NVDA", "Remove NVDA"} {
+		if !tt.HasText(want) {
+			t.Fatalf("hover did not reveal %q: %v", want, tt.Texts())
+		}
 	}
 }
 
@@ -367,7 +375,7 @@ func TestViewFixedScrollKeepsChartAndConverter(t *testing.T) {
 	if !tt.HasText("18 shown") {
 		t.Fatalf("rows missing: %v", tt.Texts())
 	}
-	for _, want := range []string{"Converter", "Price history", "Quit"} {
+	for _, want := range []string{"Converter", "Price history", "To amount"} {
 		r, ok := tt.Find(want)
 		if !ok {
 			t.Fatalf("%q missing: %v", want, tt.Texts())
@@ -380,6 +388,8 @@ func TestViewFixedScrollKeepsChartAndConverter(t *testing.T) {
 
 func TestAlertEditorSavesAndCrossingDisarms(t *testing.T) {
 	a, store, tt := newHeadless(t)
+	hoverRow(t, tt, "AAPL")
+	settle(tt)
 	if err := tt.Click("Alert AAPL"); err != nil {
 		t.Fatalf("open alert editor: %v; texts: %v", err, tt.Texts())
 	}
@@ -402,8 +412,8 @@ func TestAlertEditorSavesAndCrossingDisarms(t *testing.T) {
 	if !ok || !al.Armed || al.Target != 100 || al.Direction != config.AlertAbove {
 		t.Fatalf("alert not armed: %+v %v", al, ok)
 	}
-	if !tt.HasText("▲ 100") {
-		t.Errorf("active rule badge missing: %v", tt.Texts())
+	if !tt.HasText("Active alert AAPL") {
+		t.Errorf("active alert bell missing: %v", tt.Texts())
 	}
 
 	// A fresh, non-stale quote above the target fires once and disarms.
@@ -418,8 +428,8 @@ func TestAlertEditorSavesAndCrossingDisarms(t *testing.T) {
 		t.Fatalf("crossed alert must be disarmed: %+v %v", al, ok)
 	}
 	settle(tt)
-	if !tt.HasText("· 100") {
-		t.Errorf("disarmed badge missing: %v", tt.Texts())
+	if tt.HasText("Active alert AAPL") {
+		t.Errorf("disarmed alert should hide active bell indicator: %v", tt.Texts())
 	}
 }
 
@@ -431,7 +441,7 @@ func TestStaleAndOfflineQuotesNeverFireAlerts(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := New(store, nil)
-	if a.ready {
+	if a.isReady() {
 		t.Fatal("headless app must not be ready (no notification calls)")
 	}
 
@@ -476,15 +486,21 @@ func TestAlertBadgeRemovesRule(t *testing.T) {
 	a.snap = testSnapshot()
 	tt := mui.NewTester(a.view, 420, 720)
 	tt.Frame()
-	if !tt.HasText("▼ 123.5") {
-		t.Fatalf("below badge missing: %v", tt.Texts())
+	if !tt.HasText("Active alert AAPL") {
+		t.Fatalf("below alert indicator missing: %v", tt.Texts())
 	}
-	if err := tt.Click("Remove alert for AAPL"); err != nil {
-		t.Fatalf("click alert badge: %v; texts: %v", err, tt.Texts())
+	hoverRow(t, tt, "AAPL")
+	settle(tt)
+	if err := tt.Click("Alert AAPL"); err != nil {
+		t.Fatalf("open alert editor: %v; texts: %v", err, tt.Texts())
+	}
+	settle(tt)
+	if err := tt.Click("Remove alert in editor"); err != nil {
+		t.Fatalf("remove alert in editor: %v; texts: %v", err, tt.Texts())
 	}
 	settle(tt)
 	if _, ok := store.Config().Alert("AAPL"); ok {
-		t.Fatal("alert badge did not remove the rule")
+		t.Fatal("alert editor did not remove the alert rule")
 	}
 }
 
@@ -499,21 +515,17 @@ func TestRowFitsAlertBadgeAndHoverRemove(t *testing.T) {
 	a.snap = testSnapshot()
 	tt := mui.NewTester(a.view, 420, 720)
 	tt.Frame()
-	r, ok := tt.Find("AAPL")
-	if !ok {
-		t.Fatalf("AAPL row missing: %v", tt.Texts())
+	if !tt.HasText("Active alert AAPL") {
+		t.Fatalf("resting alert indicator missing: %v", tt.Texts())
 	}
-	tt.Move(r.X+r.W/2, r.Y+r.H/2)
-	tt.Frame()
-	if !tt.HasText("▲ 300") || !tt.HasText("Remove AAPL") {
-		t.Fatalf("alert badge + hover remove do not fit: %v", tt.Texts())
-	}
+	hoverRow(t, tt, "AAPL")
+	settle(tt)
 	if err := tt.Click("Remove AAPL"); err != nil {
-		t.Fatalf("row actions clipped: %v; texts: %v", err, tt.Texts())
+		t.Fatalf("click Remove AAPL: %v; texts: %v", err, tt.Texts())
 	}
 	settle(tt)
 	if containsSymbol(store.Config().Watchlist, "AAPL") {
-		t.Fatal("remove action did not work with an alert badge present")
+		t.Fatal("remove action did not work with an alert present")
 	}
 }
 
@@ -527,7 +539,7 @@ func TestRotationAndLaunchAtLoginPlumbing(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := New(store, nil)
-	if a.ready || a.tray != nil || a.panel != nil {
+	if a.isReady() || a.tray != nil || a.panel != nil {
 		t.Fatal("New must remain headless")
 	}
 	if !a.rotateTray || !a.launchAtLogin || a.rotationSeconds() != 9 {
@@ -548,11 +560,11 @@ func TestRotationAndLaunchAtLoginPlumbing(t *testing.T) {
 		t.Fatal("rotation switch did not persist / fall back to the pinned symbol")
 	}
 	a.launchAtLogin = false
-	a.launchAtLoginChanged() // a.ready is false: no mygo.App call
+	a.launchAtLoginChanged() // a.isReady() is false: no mygo.App call
 	if store.Config().LaunchAtLogin {
 		t.Fatal("launch-at-login switch did not persist")
 	}
-	if a.ready {
+	if a.isReady() {
 		t.Fatal("headless plumbing must never touch the run loop")
 	}
 	if err := store.Update(func(c *config.Config) { c.RotationSeconds = 1 }); err != nil {
@@ -630,12 +642,20 @@ func TestDarkViewDoesNotCrash(t *testing.T) {
 	tt := mui.NewTesterWith(a.view, 420, 720, mui.TesterOptions{Dark: true})
 	settle(tt)
 	for _, want := range []string{
-		"stocksF", "Watchlist", "Converter", "Quit", "Price history",
-		"After-Hours", "live results", "▲ 300",
+		"stocksF", "Watchlist", "Converter", "Price history",
+		"After-Hours", "STOCKS",
 	} {
 		if !tt.HasText(want) {
 			t.Errorf("dark view missing %q: %v", want, tt.Texts())
 		}
+	}
+	// Dismiss the floating search overlay so hover reaches the AAPL watchlist row.
+	a.dismissSearch()
+	settle(tt)
+	hoverRow(t, tt, "AAPL")
+	settle(tt)
+	if !tt.HasText("Alert AAPL") {
+		t.Errorf("dark view missing %q after dismissing search: %v", "Alert AAPL", tt.Texts())
 	}
 }
 
@@ -652,21 +672,25 @@ func TestAppleScriptEscaping(t *testing.T) {
 
 func TestFooterSwitchesAreBoundAndHeadless(t *testing.T) {
 	a, store, tt := newHeadless(t)
-	if err := tt.Click("Rotate tray"); err != nil {
-		t.Fatalf("click rotate switch: %v; texts: %v", err, tt.Texts())
+	// Rotate and Launch at Login now live in the tray right-click menu to keep
+	// the flyout footer decluttered.
+	if err := tt.Click("Rotate tray"); err == nil {
+		t.Fatalf("unexpected Rotate tray switch still in footer")
 	}
-	settle(tt)
+	if err := tt.Click("Launch at Login"); err == nil {
+		t.Fatalf("unexpected Launch at Login switch still in footer")
+	}
+	a.rotateTray = true
+	a.rotationChanged()
 	if !a.rotateTray || !store.Config().RotateTray {
-		t.Fatalf("rotate switch not bound: %+v %+v", a.rotateTray, store.Config())
+		t.Fatalf("rotate toggle not bound: %+v %+v", a.rotateTray, store.Config())
 	}
-	if err := tt.Click("Launch at Login"); err != nil {
-		t.Fatalf("click login switch: %v; texts: %v", err, tt.Texts())
-	}
-	settle(tt)
+	a.launchAtLogin = true
+	a.launchAtLoginChanged()
 	if !a.launchAtLogin || !store.Config().LaunchAtLogin {
-		t.Fatalf("login switch not bound: %+v %+v", a.launchAtLogin, store.Config())
+		t.Fatalf("login toggle not bound: %+v %+v", a.launchAtLogin, store.Config())
 	}
-	if a.ready {
+	if a.isReady() {
 		t.Fatal("headless switches must not touch mygo.App")
 	}
 }
@@ -674,16 +698,14 @@ func TestFooterSwitchesAreBoundAndHeadless(t *testing.T) {
 func TestRevealAndCleanupAreHarmlessHeadless(t *testing.T) {
 	a := New(testStore(t), nil)
 	a.Reveal() // must not call RunOnMain without a run loop
-	if a.ready || a.panel != nil || a.tray != nil {
+	if a.isReady() || a.panel != nil || a.tray != nil {
 		t.Fatal("Reveal created native state headlessly")
 	}
 	tt := mui.NewTester(a.view, 420, 720)
 	tt.Frame()
-	if err := tt.Click("Quit"); err != nil {
-		t.Fatalf("click Quit headlessly: %v; texts: %v", err, tt.Texts())
-	}
+	a.quit()
 	a.Cleanup()
-	if a.ready {
+	if a.isReady() {
 		t.Fatal("Cleanup left ready set")
 	}
 }
@@ -700,7 +722,7 @@ func TestViewDoesNotTouchRunLoopOrEngine(t *testing.T) {
 	for i := 0; i < 6; i++ {
 		tt.Frame()
 	}
-	if a.ready || a.tray != nil || a.panel != nil {
+	if a.isReady() || a.tray != nil || a.panel != nil {
 		t.Fatal("rendering created native objects")
 	}
 	if got := engine.Snapshot(); len(got.Quotes) != 0 {

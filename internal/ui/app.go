@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -27,17 +28,21 @@ const (
 	trayPriceWidth  = 10
 	trayPctWidth    = 8
 
-	// A definite scroll height keeps 15+ symbols from pushing the chart
-	// and converter out of a FitContent flyout.
-	watchlistHeight = 210
+	// Adaptive watchlist geometry: shrink-to-fit up to 6 two-line 3-zone rows,
+	// then scroll smoothly with a subtle card-matched bottom fade.
+	watchRowHeight   = 40
+	watchRowGap      = 2
+	watchVisibleRows = 6
+	watchlistHeight  = watchVisibleRows*watchRowHeight + (watchVisibleRows-1)*watchRowGap
 
 	maxSearchRows  = 6
 	searchDebounce = 250 * time.Millisecond
 	trayFlashTime  = 1500 * time.Millisecond
 )
 
-// refreshChoices are the footer's auto-refresh intervals, in seconds.
-var refreshChoices = []int{30, 60, 300}
+// refreshChoices are the auto-refresh intervals (in seconds) exposed in
+// Settings ▸ Refresh Interval ▸.
+var refreshChoices = []int{5, 15, 30, 60, 300}
 
 // searchOutcome is what a debounced lookup hands back to the main thread.
 // It holds data only, never anything from a build pass.
@@ -47,6 +52,80 @@ type searchOutcome struct {
 	results []market.SearchResult
 	offline bool
 	err     error
+}
+
+// searchState groups symbol input and live autocomplete state.
+type searchState struct {
+	symbolInput     string
+	symbolHint      string
+	symbolHandle    mui.Handle
+	searchFn        func(context.Context, *http.Client, string) ([]market.SearchResult, bool, error)
+	searchClient    *http.Client
+	searchQuery     string
+	searchResults   []market.SearchResult
+	searchOffline   bool
+	searchErr       string
+	searchSel       int
+	searchDismissed bool
+	searchGen       uint64
+	searchTimer     *time.Timer
+	searchCancel    context.CancelFunc
+	searchMu        sync.Mutex
+	searchPending   *searchOutcome
+}
+
+// alertState groups inline price alert editing and startup notification queuing.
+type alertState struct {
+	alertSymbol       string
+	alertDir          int // 0 = Above, 1 = Below
+	alertTarget       string
+	alertHint         string
+	alertTargetHandle mui.Handle
+	notifyFn          func(id, title, subtitle, body string)
+	pendingAlerts     []pendingAlert
+}
+
+// converterState groups the two-way currency converter widget bindings.
+type converterState struct {
+	fromCurrency     string
+	toCurrency       string
+	fromText         string
+	toText           string
+	lastEdited       string // "from" or "to": which side the user typed in
+	fromAmountHandle mui.Handle
+	toAmountHandle   mui.Handle
+}
+
+// prefsState holds widget-bound mirrors of config.Config synchronized through
+// the single syncFromConfig entry point so New and reloadFromStore never drift.
+type prefsState struct {
+	refreshIdx       int
+	rotateTray       bool
+	launchAtLogin    bool
+	proxyIdx         int
+	proxyURLText     string
+	trayFormatIdx    int
+	hotkeyText       string
+	lastHotkey       string
+	registeredHotkey string
+	smartPower       bool
+	wsEnabled        bool
+	colorIdx         int
+	themeMode        string
+	settingsStatus   string
+}
+
+// trayState groups menu bar tray timers, cache key, and appearance listeners.
+type trayState struct {
+	trayMenu      *mygo.Menu
+	trayCacheKey  string
+	footerStatus  string
+	rotationStop  chan struct{}
+	rotationIdx   int
+	flashDir      int
+	flashTimer    *time.Timer
+	appearanceOff func()
+	themeOff      func()
 }
 
 // App is the native UI controller. All mutable state is touched on the
@@ -61,60 +140,63 @@ type App struct {
 	tray  *mygo.Tray
 	panel *mygo.Window
 	snap  market.Snapshot
-	ready bool
+	ready atomic.Bool
 
-	// Widget state, read and written by the view and its actions.
-	filter     market.Category // "" means All
-	selected   string
-	rangeIdx   int
-	refreshIdx int
+	// Main flyout view state.
+	filter          market.Category // "" means All
+	filterIdx       int
+	selected        string
+	rangeIdx        int
+	diagnosticsOpen bool
+	focusedRow      string
+	dismissCount    int
+	refreshing      atomic.Bool
 
-	symbolInput string
-	symbolHint  string
+	// Persistent crosshair choice & cached chart geometry.
+	hoverIdx   int
+	sparkCache map[string]*sparkCacheEntry
+	chartCache detailChartCache
 
-	fromCurrency string
-	toCurrency   string
-	fromText     string
-	toText       string
-	lastEdited   string // "from" or "to": which side the user typed in
+	// Domain-grouped sub-states.
+	searchState
+	alertState
+	converterState
+	prefsState
+	trayState
 
-	// Persistent crosshair choice for the detail chart. It survives
-	// rebuilds and is reset by the actions that change symbol/range.
-	hoverIdx int
+	// Standalone Settings window state & injectable hooks.
+	sw           settingsWindow
+	exportPathFn func() (string, error)
+	importPathFn func() (string, error)
+	newTrayFn    func(mygo.TrayOptions) (*mygo.Tray, error)
+	probeFn      func(context.Context) market.NetworkProbeResult
 
-	// Live search / autocomplete. searchFn is injectable (New defaults it
-	// to market.SearchSymbols); searchMu guards only the mailbox that a
-	// headless (run-loop-free) lookup publishes into.
-	searchFn        func(context.Context, *http.Client, string) ([]market.SearchResult, bool, error)
-	searchClient    *http.Client
-	searchQuery     string
-	searchResults   []market.SearchResult
-	searchOffline   bool
-	searchErr       string
-	searchSel       int
-	searchDismissed bool
-	searchGen       uint64
-	searchTimer     *time.Timer
-	searchCancel    context.CancelFunc
-	searchMu        sync.Mutex
-	searchPending   *searchOutcome
+	// Latest-wins mailbox for OnQuotes so bursts of snapshots never pile up
+	// redundant work on the UI run loop or apply out of sequence.
+	quoteMu        sync.Mutex
+	pendingSnap    *market.Snapshot
+	quoteScheduled bool
+	lastAppliedSeq uint64
+}
 
-	// Inline one-shot price alert editor.
-	alertSymbol string
-	alertDir    int // 0 = Above, 1 = Below
-	alertTarget string
-	alertHint   string
-
-	// Tray rotation, login item and transient feedback.
-	rotateTray    bool
-	launchAtLogin bool
-	footerStatus  string
-	rotationStop  chan struct{}
-	rotationIdx   int
-	flashDir      int
-	flashTimer    *time.Timer
-	appearanceOff func()
-	themeOff      func()
+// syncFromConfig is the single source of truth for projecting persisted
+// config.Config values into App's widget-bound fields.
+func (a *App) syncFromConfig(cfg config.Config) {
+	a.fromCurrency = cfg.FromCurrency
+	a.toCurrency = cfg.ToCurrency
+	a.refreshIdx = refreshIndex(cfg.RefreshSeconds)
+	a.rotateTray = cfg.RotateTray
+	a.launchAtLogin = cfg.LaunchAtLogin
+	a.proxyIdx = proxyIndex(cfg.ProxyMode)
+	a.proxyURLText = cfg.ProxyURL
+	a.trayFormatIdx = trayFormatIndex(cfg.TrayFormat)
+	a.hotkeyText = cfg.GlobalHotkey
+	if cfg.GlobalHotkey != "" {
+		a.lastHotkey = cfg.GlobalHotkey
+	}
+	a.themeMode = config.NormalizeThemeMode(cfg.ThemeMode)
+	setRedUp(cfg.RedUp())
+	a.syncSettingsFields()
 }
 
 // New is a pure constructor: it must not touch mygo.App, so it is safe in
@@ -122,42 +204,65 @@ type App struct {
 // fine; the UI simply never asks it for a refresh.
 func New(store *config.Store, engine *market.Engine) *App {
 	a := &App{
-		store:        store,
-		engine:       engine,
-		fromCurrency: "USD",
-		toCurrency:   "CNY",
-		fromText:     "100",
-		lastEdited:   "from",
-		hoverIdx:     -1,
-		searchSel:    -1,
-		searchFn:     market.SearchSymbols,
-		searchClient: &http.Client{Timeout: 6 * time.Second},
+		store:    store,
+		engine:   engine,
+		hoverIdx: -1,
+		converterState: converterState{
+			fromCurrency: "USD",
+			toCurrency:   "CNY",
+			fromText:     "100",
+			lastEdited:   "from",
+		},
+		searchState: searchState{
+			searchSel:    -1,
+			searchFn:     market.SearchSymbols,
+			searchClient: &http.Client{Timeout: 6 * time.Second},
+		},
+		prefsState: prefsState{
+			themeMode: config.ThemeAuto,
+		},
+	}
+	if engine != nil {
+		// Share the engine's proxy-aware client so live symbol search uses
+		// exactly the same route as quotes and follows SetProxy changes.
+		a.searchClient = engine.HTTPClient()
 	}
 	if store != nil {
 		cfg := store.Config()
 		a.selected = cfg.Pinned
-		a.fromCurrency = cfg.FromCurrency
-		a.toCurrency = cfg.ToCurrency
-		a.refreshIdx = refreshIndex(cfg.RefreshSeconds)
-		a.rotateTray = cfg.RotateTray
-		a.launchAtLogin = cfg.LaunchAtLogin
+		a.syncFromConfig(cfg)
+	} else {
+		setRedUp(false)
 	}
 	a.recompute()
 	return a
 }
 
+func (a *App) isReady() bool { return a.ready.Load() }
+
 // Ready is the mygo.App.WhenReady callback. main.go owns OnWillQuit, so
 // this only builds the tray, its click handlers and the v0.2 timers.
 func (a *App) Ready() {
-	a.ready = true
-	tray, err := mygo.NewTray(mygo.TrayOptions{
+	a.ready.Store(true)
+	initialTitle := formatTrayPlaceholder("—")
+	if runtime.GOOS == "darwin" {
+		initialTitle = ""
+	}
+	newTray := a.newTrayFn
+	if newTray == nil {
+		newTray = mygo.NewTray
+	}
+	tray, err := newTray(mygo.TrayOptions{
 		ID:              trayID,
-		Title:           formatTrayPlaceholder("—"),
+		Title:           initialTitle,
 		MonospacedTitle: true,
 		ToolTip:         "stocksF — market tracker",
 	})
 	if err != nil {
-		a.ready = false
+		// The native run loop is active even when the status item fails, so
+		// keep a.ready = true and flush queued alerts instead of dropping them.
+		a.footerStatus = "Menu bar tray unavailable: " + shortError(err.Error())
+		a.flushPendingAlerts()
 		return
 	}
 	a.tray = tray
@@ -174,24 +279,28 @@ func (a *App) Ready() {
 				a.footerStatus = "Login item unavailable"
 			}
 		}
+		if cfg.GlobalHotkey != "" {
+			if err := a.applyGlobalHotkey(cfg.GlobalHotkey); err != nil {
+				a.footerStatus = "Hotkey unavailable: " + shortError(err.Error())
+			}
+		}
 	}
 
-	menu := mygo.NewMenu([]*mygo.MenuItem{
-		{Label: "Open stocksF", Click: func(*mygo.MenuItem, *mygo.Window) { a.toggle() }},
-		mygo.Separator(),
-		{Role: mygo.RoleQuit},
-	})
+	a.trayMenu = a.buildTrayMenu()
 	if runtime.GOOS == "linux" {
 		// AppIndicator reports no clicks: the menu is the only way in.
-		tray.SetMenu(menu)
+		tray.SetMenu(a.trayMenu)
 	} else {
 		tray.OnClick(a.toggle)
 		tray.OnRightClick(func() {
 			if a.panel != nil {
 				a.panel.Close()
 			}
+			// Rebuild on each popup so checkmarks reflect the latest state,
+			// and keep a reference on App so menu item callbacks stay alive.
+			a.trayMenu = a.buildTrayMenu()
 			// Only this popup has a menu, so primary clicks keep toggling.
-			tray.SetMenu(menu)
+			tray.SetMenu(a.trayMenu)
 			defer tray.SetMenu(nil)
 			tray.PopUpMenu()
 		})
@@ -199,38 +308,75 @@ func (a *App) Ready() {
 
 	a.appearanceOff = tray.OnAppearanceChange(func() {
 		a.invalidatePanel()
-		a.setTrayIcon(a.flashDir)
+		a.trayCacheKey = ""
+		a.updateTray()
 	})
-	a.themeOff = mygo.Theme.OnUpdated(func() { a.invalidatePanel() })
+	a.themeOff = mygo.Theme.OnUpdated(func() {
+		a.invalidatePanel()
+		a.invalidateSettings()
+	})
+	a.applyNativeTheme(a.themeMode)
 
 	a.updateTray()
 	a.startRotation()
+	a.flushPendingAlerts()
 }
 
 // Reveal opens the flyout from a system notification click. It is a no-op
 // when the panel is already open or the tray is not ready yet.
 func (a *App) Reveal() {
-	if !a.ready {
+	if !a.isReady() {
 		return
 	}
 	mygo.RunOnMain(func() {
-		if a.ready && a.tray != nil && a.panel == nil {
+		if a.isReady() && a.tray != nil && a.panel == nil {
 			a.toggle()
 		}
 	})
 }
 
-// OnQuotes accepts a snapshot from the engine goroutine. It never touches
-// app state off the main thread.
+// OnQuotes accepts a snapshot from the engine goroutine. It coalesces bursts
+// (latest-wins) so main-thread stalls never build a backlog of obsolete
+// renders, and it never touches app state off the main thread.
 func (a *App) OnQuotes(s market.Snapshot) {
-	mygo.RunOnMain(func() { a.applyQuotes(s) })
+	a.quoteMu.Lock()
+	if a.pendingSnap != nil && s.Seq != 0 && a.pendingSnap.Seq > s.Seq {
+		a.quoteMu.Unlock()
+		return
+	}
+	snapCopy := s
+	a.pendingSnap = &snapCopy
+	if a.quoteScheduled {
+		a.quoteMu.Unlock()
+		return
+	}
+	a.quoteScheduled = true
+	a.quoteMu.Unlock()
+
+	mygo.RunOnMain(func() {
+		a.quoteMu.Lock()
+		next := a.pendingSnap
+		a.pendingSnap = nil
+		a.quoteScheduled = false
+		a.quoteMu.Unlock()
+		if next != nil {
+			a.applyQuotes(*next)
+		}
+	})
 }
 
 // applyQuotes is the main-thread half of OnQuotes. Headless tests call it
 // directly to feed a snapshot without a native run loop.
 func (a *App) applyQuotes(s market.Snapshot) {
+	if s.Seq != 0 {
+		if s.Seq < a.lastAppliedSeq {
+			return
+		}
+		a.lastAppliedSeq = s.Seq
+	}
 	previous := a.snap
 	a.snap = s
+	a.syncSnapshotOrder()
 	a.recompute()
 	a.checkAlerts()
 	a.updateTray()
@@ -242,6 +388,11 @@ func (a *App) applyQuotes(s market.Snapshot) {
 // main.go already calls it from its own OnWillQuit handler, so Ready
 // deliberately registers none.
 func (a *App) Cleanup() {
+	a.quoteMu.Lock()
+	a.pendingSnap = nil
+	a.quoteScheduled = false
+	a.quoteMu.Unlock()
+	a.clearGlobalHotkey()
 	a.stopRotation()
 	a.stopSearch()
 	if a.flashTimer != nil {
@@ -256,15 +407,24 @@ func (a *App) Cleanup() {
 		a.themeOff()
 		a.themeOff = nil
 	}
+	a.destroySettings()
+	a.sw.probing = false
+	if a.store != nil {
+		_ = a.store.Flush()
+	}
 	if a.panel != nil {
 		a.panel.Close()
 		a.panel = nil
+	}
+	if a.engine != nil {
+		a.engine.SetForeground(false)
 	}
 	if a.tray != nil {
 		a.tray.Destroy()
 		a.tray = nil
 	}
-	a.ready = false
+	a.trayMenu = nil
+	a.ready.Store(false)
 }
 
 // toggle opens the anchored flyout, or closes the open one. Focusable +
@@ -278,21 +438,30 @@ func (a *App) toggle() {
 		return
 	}
 	a.panel = mygo.NewFlyout(mygo.FlyoutOptions{
-		Tray:       a.tray,
-		Placement:  mygo.PlacementBottom,
-		Gap:        4,
-		Width:      420,
-		FitContent: true,
-		MinWidth:   420,
-		MaxWidth:   440,
-		MinHeight:  420,
-		MaxHeight:  760,
-		Focusable:  true,
-		Shadow:     true,
-		Popover:    true,
-		Content:    mui.View(a.view),
+		Tray:         a.tray,
+		Placement:    mygo.PlacementBottom,
+		Gap:          6,
+		Width:        420,
+		FitContent:   true,
+		MinWidth:     420,
+		MaxWidth:     440,
+		MinHeight:    300,
+		MaxHeight:    760,
+		Focusable:    true,
+		Shadow:       true,
+		Vibrancy:     mygo.VibrancyGlass,
+		CornerRadius: int(RadiusFlyout),
+		Content:      mui.View(a.view),
 	})
-	a.panel.OnClosed(func() { a.panel = nil })
+	a.panel.OnClosed(func() {
+		a.panel = nil
+		if a.engine != nil {
+			a.engine.SetForeground(false)
+		}
+	})
+	if a.engine != nil {
+		a.engine.SetForeground(true)
+	}
 }
 
 func (a *App) invalidatePanel() {
@@ -301,27 +470,99 @@ func (a *App) invalidatePanel() {
 	}
 }
 
+func themeSourceFor(mode string) mygo.ThemeSource {
+	switch config.NormalizeThemeMode(mode) {
+	case config.ThemeLight:
+		return mygo.ThemeLight
+	case config.ThemeDark:
+		return mygo.ThemeDark
+	default:
+		return mygo.ThemeSystem
+	}
+}
+
+func (a *App) applyNativeTheme(mode string) {
+	if !a.isReady() {
+		return
+	}
+	mygo.Theme.SetSource(themeSourceFor(mode))
+}
+
+// applyViewTheme enforces the effective light/dark mui.Theme on c so both the
+// flyout and Settings window repaint immediately in live and headless runs.
+func (a *App) applyViewTheme(c *mui.Context) *mui.Theme {
+	t := c.Theme()
+	wantDark := resolveDarkMode(a.themeMode, t != nil && t.Dark)
+	if t == nil || t.Dark != wantDark {
+		if wantDark {
+			c.SetTheme(mui.DarkTheme())
+		} else {
+			c.SetTheme(mui.LightTheme())
+		}
+		t = c.Theme()
+	}
+	return t
+}
+
+// setThemeMode persists "auto" | "light" | "dark", updates native macOS
+// window appearance via mygo.Theme.SetSource, and repaints all open windows.
+func (a *App) setThemeMode(mode string) {
+	norm := config.NormalizeThemeMode(mode)
+	if a.themeMode == norm {
+		return
+	}
+	a.themeMode = norm
+	if a.store != nil {
+		a.store.UpdateAsync(func(c *config.Config) { c.ThemeMode = norm })
+	}
+	a.applyNativeTheme(norm)
+	a.invalidatePanel()
+	a.invalidateSettings()
+}
+
 // updateTray keeps the shown ticker and its hover description current.
 func (a *App) updateTray() {
 	if a.tray == nil {
 		return
 	}
 	shown := a.traySymbol()
-	title := formatTrayPlaceholder(shown)
+	mode := trayFormatMode(a.trayFormatIdx)
+	title := formatTrayPlaceholderMode(shown, mode)
 	tip := "stocksF — waiting for the first quotes"
-	if q, ok := a.snap.Quote(shown); ok {
-		title = formatTrayTitleFlash(q, a.flashDir)
-		tip = fmt.Sprintf("stocksF · %s (%s) · %s %s · change %s (%s) · updated %s",
-			q.Symbol, market.DisplayName(q.Symbol),
+	q, hasQuote := a.snap.Quote(shown)
+	if hasQuote {
+		title = formatTrayTitleMode(q, a.flashDir, mode)
+		label := q.Symbol
+		if sub := symbolSubtitle(q.Symbol, q.Name); sub != "" {
+			label = fmt.Sprintf("%s (%s)", q.Symbol, sub)
+		}
+		tip = fmt.Sprintf("stocksF · %s · %s %s · change %s (%s) · updated %s",
+			label,
 			q.Currency, formatPrice(q.Price),
 			formatPct(q.ChangePct), formatChange(q.Change), formatTime(q.Updated))
 		if q.Stale {
-			tip += " · STALE / OFFLINE SAMPLE"
+			if a.snap.Cached {
+				tip += " · STALE / DISK CACHE"
+			} else {
+				tip += " · STALE / OFFLINE"
+			}
 		}
 	}
-	a.tray.SetTitle(title)
 	a.tray.SetToolTip(tip)
-	a.setTrayIcon(a.flashDir)
+	if runtime.GOOS == "darwin" {
+		// macOS renders the full multi-color Retina ticker (glowing status dot
+		// + crisp symbol + tabular price + emerald/rose change %) as an 18pt
+		// @2x transparent PNG so it matches the Liquid Glass design 1:1.
+		spec := trayTickerSpecFor(shown, q, hasQuote, a.snap, a.flashDir, mode, a.tray.Dark())
+		if key := spec.cacheKey(); key != a.trayCacheKey {
+			a.trayCacheKey = key
+			a.tray.SetTitle("")
+			_ = a.tray.SetIcon(renderTrayTickerPNG(spec), false)
+		}
+		return
+	}
+	a.tray.SetTitle(title)
+	a.setTrayIconFor(q, hasQuote, a.flashDir)
 }
 
 func (a *App) pinned() string {
@@ -333,17 +574,98 @@ func (a *App) pinned() string {
 
 // ---- handled actions (never called unconditionally from the view) ----
 
-func (a *App) setFilter(cat market.Category) { a.filter = cat }
+func filterCategories() []market.Category {
+	return append([]market.Category{""}, market.Categories()...)
+}
+
+func (a *App) setFilter(cat market.Category) {
+	a.filter = cat
+	a.filterIdx = 0
+	for i, c := range filterCategories() {
+		if c == cat {
+			a.filterIdx = i
+			break
+		}
+	}
+}
+
+func (a *App) filterChanged() {
+	cats := filterCategories()
+	if a.filterIdx < 0 || a.filterIdx >= len(cats) {
+		a.filterIdx = 0
+	}
+	a.filter = cats[a.filterIdx]
+}
 
 func (a *App) selectSymbol(sym string) {
 	a.selected = sym
 	a.hoverIdx = -1
 }
 
+// stepSelection moves the selected watchlist row up (-1) or down (+1) and
+// focuses that row so Enter opens its quote page.
+func (a *App) stepSelection(delta int) {
+	rows := a.visibleQuotes()
+	if len(rows) == 0 {
+		return
+	}
+	idx := -1
+	for i, q := range rows {
+		if q.Symbol == a.selected {
+			idx = i
+			break
+		}
+	}
+	switch {
+	case idx < 0 && delta >= 0:
+		idx = 0
+	case idx < 0:
+		idx = len(rows) - 1
+	default:
+		idx = max(0, min(len(rows)-1, idx+delta))
+	}
+	a.selectSymbol(rows[idx].Symbol)
+	a.focusedRow = rows[idx].Symbol
+}
+
+func (a *App) copySelectedQuote(svc mui.Services) {
+	q, ok := a.snap.Quote(a.selected)
+	if !ok {
+		rows := a.visibleQuotes()
+		if len(rows) == 0 {
+			return
+		}
+		q = rows[0]
+	}
+	text := formatCopyQuote(q)
+	svc.WriteClipboard(text)
+	a.symbolHint = "Copied " + text
+}
+
+func (a *App) openAssetPage(svc mui.Services, sym string) {
+	if u := assetQuoteURL(sym); u != "" {
+		svc.OpenURL(u)
+	}
+}
+
+func (a *App) dismissFlyout() {
+	a.dismissCount++
+	if a.panel != nil {
+		a.panel.Close()
+	}
+}
+
+func (a *App) anyTextInputFocused(c *mui.Context) bool {
+	return a.symbolHandle.Focused(c) ||
+		a.fromAmountHandle.Focused(c) ||
+		a.toAmountHandle.Focused(c) ||
+		a.alertTargetHandle.Focused(c)
+}
+
 func (a *App) rangeChanged() { a.hoverIdx = -1 }
 
 func (a *App) quit() {
-	if a.ready {
+	if a.isReady() {
 		mygo.App.Quit()
 	}
 }
@@ -354,7 +676,18 @@ func (a *App) refreshNow() {
 	if a.engine == nil {
 		return
 	}
-	go a.engine.Refresh(context.Background())
+	a.refreshing.Store(true)
+	a.invalidatePanel()
+	ctx := a.engine.Context()
+	go func() {
+		a.engine.Refresh(ctx)
+		a.refreshing.Store(false)
+		if a.isReady() {
+			mygo.RunOnMain(func() {
+				a.invalidatePanel()
+			})
+		}
+	}()
 }
 
 func (a *App) pin(sym string) {
@@ -365,8 +698,53 @@ func (a *App) pin(sym string) {
 	a.updateTray()
 }
 
-// moveSymbol reorders one watchlist entry and keeps the engine's fetch set
-// in step with the persisted order.
+func (a *App) watchlistPosition(sym string) (int, int) {
+	if a.store == nil {
+		return -1, 0
+	}
+	list := a.store.Config().Watchlist
+	for i, s := range list {
+		if s == sym {
+			return i, len(list)
+		}
+	}
+	return -1, len(list)
+}
+
+// syncSnapshotOrder immediately reorders/prunes a.snap.Quotes to match the
+// persisted watchlist so Move Up, Move Down, and Remove take effect on the
+// very next frame without waiting for the next network refresh.
+func (a *App) syncSnapshotOrder() {
+	if a.store == nil || len(a.snap.Quotes) == 0 {
+		return
+	}
+	bySym := make(map[string]market.Quote, len(a.snap.BySymbol)+len(a.snap.Quotes))
+	for sym, q := range a.snap.BySymbol {
+		bySym[sym] = q
+	}
+	for _, q := range a.snap.Quotes {
+		bySym[q.Symbol] = q
+	}
+	list := a.store.Config().Watchlist
+	ordered := make([]market.Quote, 0, len(list))
+	kept := make(map[string]market.Quote, len(list)+len(market.RateSymbols()))
+	for _, sym := range list {
+		if q, ok := bySym[sym]; ok {
+			ordered = append(ordered, q)
+			kept[sym] = q
+		}
+	}
+	for _, sym := range market.RateSymbols() {
+		if q, ok := bySym[sym]; ok {
+			kept[sym] = q
+		}
+	}
+	a.snap.Quotes = ordered
+	a.snap.BySymbol = kept
+}
+
+// moveSymbol reorders one watchlist entry and keeps both the live view and
+// engine fetch set in step with the persisted order.
 func (a *App) moveSymbol(sym string, delta int) {
 	if a.store == nil {
 		return
@@ -375,10 +753,12 @@ func (a *App) moveSymbol(sym string, delta int) {
 	if err := a.store.Update(func(c *config.Config) { moved = c.MoveSymbol(sym, delta) }); err != nil || !moved {
 		return
 	}
+	a.syncSnapshotOrder()
 	if a.engine != nil {
 		a.engine.SetSymbols(a.store.Config().Watchlist)
 	}
 	a.updateTray()
+	a.invalidatePanel()
 }
 
 // removeSymbol drops one entry (Config.Remove also drops its alerts).
@@ -390,12 +770,14 @@ func (a *App) removeSymbol(sym string) {
 	if err := a.store.Update(func(c *config.Config) { removed = c.Remove(sym) }); err != nil || !removed {
 		return
 	}
+	a.syncSnapshotOrder()
 	a.ensureSelection()
 	a.hoverIdx = -1
 	if a.engine != nil {
 		a.engine.SetSymbols(a.store.Config().Watchlist)
 	}
 	a.updateTray()
+	a.invalidatePanel()
 }
 
 // submitSymbol is Enter in the search box: a highlighted autocomplete hit
@@ -503,7 +885,7 @@ func (a *App) recompute() {
 			a.fromText = ""
 			return
 		}
-		a.fromText = formatAmount(back)
+		a.fromText = formatConverted(back, a.toCurrency+"/"+a.fromCurrency)
 		return
 	}
 	amount, ok := parseAmount(a.fromText)
@@ -516,7 +898,7 @@ func (a *App) recompute() {
 		a.toText = ""
 		return
 	}
-	a.toText = formatAmount(out)
+	a.toText = formatConverted(out, a.fromCurrency+"/"+a.toCurrency)
 }
 
 func (a *App) intervalChanged() {
@@ -542,7 +924,7 @@ func refreshIndex(secs int) int {
 			return i
 		}
 	}
-	return 1
+	return 3
 }
 
 func rangeKey(idx int) string {
@@ -551,30 +933,44 @@ func rangeKey(idx int) string {
 		return market.Range1W
 	case 2:
 		return market.Range1M
+	case 3:
+		return market.Range3M
+	case 4:
+		return market.Range1Y
+	case 5:
+		return market.RangeYTD
 	default:
 		return market.Range1D
 	}
 }
 
+// statusText is deliberately factual: an offline or disk-cached snapshot
+// gets its own Stale badge instead of being described as a live sample.
 func (a *App) statusText() string {
-	if a.snap.Offline {
-		return "OFFLINE · SAMPLE · " + ago(a.snap.Updated, time.Now())
-	}
 	if len(a.snap.Quotes) == 0 {
 		return "no quotes yet"
 	}
-	s := ago(a.snap.Updated, time.Now()) + " · " + formatTime(a.snap.Updated)
-	if a.snap.Errors > 0 {
-		s += fmt.Sprintf(" · %d errors", a.snap.Errors)
-	}
-	return s
+	return ago(a.snap.Updated, time.Now()) + " · " + formatTime(a.snap.Updated)
+}
+
+// errorsText is the compact, clickable diagnostics affordance in the top bar.
+func (a *App) errorsText() string {
+	return fmt.Sprintf("%d errors", a.snap.Errors)
 }
 
 func (a *App) symbolHintText() string {
-	if a.symbolHint != "" {
-		return a.symbolHint
+	return a.symbolHint
+}
+
+// watchlistViewportHeight returns the shrink-to-fit viewport height for n
+// rows, capped at watchVisibleRows (6 rows) so fewer symbols hug tightly
+// without leaving an empty void above Detail.
+func watchlistViewportHeight(n int) float32 {
+	if n <= 0 {
+		return 0
 	}
-	return "Add / remove with Enter · live search · aliases: BTC, GOLD, SPX, USD/CNY"
+	visible := min(n, watchVisibleRows)
+	return float32(visible*watchRowHeight + (visible-1)*watchRowGap)
 }
 
 func (a *App) visibleQuotes() []market.Quote {
@@ -619,6 +1015,41 @@ func formatTrayTitleFlash(q market.Quote, dir int) string {
 func formatTrayPlaceholder(sym string) string {
 	return pad(sym, traySymbolWidth) + " " +
 		pad("—", trayPriceWidth) + " " + pad("—", trayPctWidth)
+}
+
+// formatTrayTitleMode formats the menu bar ticker according to the user's
+// chosen display format: Standard ("ANT 116.20 -1.92%"), Compact ("ANT 116.20"),
+// or Price Only ("116.20").
+func formatTrayTitleMode(q market.Quote, dir int, mode string) string {
+	sep := " "
+	prefix := ""
+	switch {
+	case dir > 0:
+		sep, prefix = "▲", "▲"
+	case dir < 0:
+		sep, prefix = "▼", "▼"
+	case q.Stale:
+		sep, prefix = "~", "~"
+	}
+	switch mode {
+	case config.TrayCompact:
+		return q.Symbol + sep + formatPrice(q.Price)
+	case config.TrayPriceOnly:
+		return prefix + formatPrice(q.Price)
+	default:
+		return formatTrayTitleFlash(q, dir)
+	}
+}
+
+func formatTrayPlaceholderMode(sym, mode string) string {
+	switch mode {
+	case config.TrayCompact:
+		return sym + " —"
+	case config.TrayPriceOnly:
+		return "—"
+	default:
+		return formatTrayPlaceholder(sym)
+	}
 }
 
 func trayTitleWidth() int { return traySymbolWidth + 1 + trayPriceWidth + 1 + trayPctWidth }

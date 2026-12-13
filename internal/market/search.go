@@ -8,7 +8,6 @@ import (
 	"net/url"
 	"sort"
 	"strings"
-	"time"
 )
 
 // Yahoo's public search endpoint needs no key, crumb or cookie. It can be
@@ -20,6 +19,22 @@ var searchHosts = []string{
 }
 
 const searchLimit = 8
+
+// proxyAwareSearchClient keeps every search on the same route as quotes.
+// The UI passes a plain &http.Client{Timeout: …} with no Transport today;
+// a copy (never the caller's client) gets the shared system-proxy
+// transport. An injected Transport (unit tests, engine.HTTPClient()) wins.
+func proxyAwareSearchClient(client *http.Client) *http.Client {
+	if client == nil {
+		return DefaultHTTPClient()
+	}
+	if client.Transport != nil {
+		return client
+	}
+	wrapped := *client
+	wrapped.Transport = DefaultHTTPClient().Transport
+	return &wrapped
+}
 
 type yahooSearchResponse struct {
 	Count  int `json:"count"`
@@ -41,14 +56,17 @@ type yahooSearchResponse struct {
 // catalog was used because the live endpoint was unavailable. The caller
 // is responsible for debouncing; this function never blocks the UI thread
 // because it is always invoked from a goroutine with a bounded context.
+//
+// A nil client uses the shared system-proxy-aware client (or the UI can
+// pass engine.HTTPClient() to follow SetProxy changes). Full browser
+// headers, query1→query2 fallback, short exponential retries and HTML
+// geoblock detection mirror the quote providers.
 func SearchSymbols(ctx context.Context, client *http.Client, query string) ([]SearchResult, bool, error) {
 	query = strings.TrimSpace(query)
 	if query == "" {
 		return nil, false, nil
 	}
-	if client == nil {
-		client = &http.Client{Timeout: 6 * time.Second}
-	}
+	client = proxyAwareSearchClient(client)
 	q := url.Values{}
 	q.Set("q", query)
 	q.Set("quotesCount", "8")
@@ -57,14 +75,14 @@ func SearchSymbols(ctx context.Context, client *http.Client, query string) ([]Se
 	for _, host := range searchHosts {
 		urls = append(urls, host+"?"+q.Encode())
 	}
-	fetcher := NewHTTPFetcher(client)
-	body, err := fetcher.getWithRetry(ctx, urls)
+	result, err := fetchWithRetry(ctx, client, urls, true,
+		3, providerBackoffs, rejectHTMLResult)
 	if err != nil {
-		return LocalSearch(query, searchLimit), true, nil
+		return mergeCryptoFuturesHits(query, LocalSearch(query, searchLimit)), true, nil
 	}
 	var data yahooSearchResponse
-	if err := json.Unmarshal(body, &data); err != nil {
-		return LocalSearch(query, searchLimit), true, fmt.Errorf("decode search: %w", err)
+	if err := json.Unmarshal(result.Body, &data); err != nil {
+		return mergeCryptoFuturesHits(query, LocalSearch(query, searchLimit)), true, fmt.Errorf("decode search: %w", err)
 	}
 	results := make([]SearchResult, 0, len(data.Quotes))
 	seen := map[string]bool{}
@@ -98,11 +116,86 @@ func SearchSymbols(ctx context.Context, client *http.Client, query string) ([]Se
 		})
 	}
 	if len(results) == 0 {
-		return LocalSearch(query, searchLimit), true, nil
+		return mergeCryptoFuturesHits(query, LocalSearch(query, searchLimit)), true, nil
 	}
+	results = mergeCryptoFuturesHits(query, results)
 	sort.SliceStable(results, func(i, j int) bool { return results[i].Score > results[j].Score })
 	if len(results) > searchLimit {
 		results = results[:searchLimit]
 	}
 	return results, false, nil
+}
+
+// mergeCryptoFuturesHits enriches search results with matching USDT perpetual
+// contracts (Yahoo Finance search does not index crypto perpetuals).
+func mergeCryptoFuturesHits(query string, results []SearchResult) []SearchResult {
+	seen := make(map[string]bool, len(results)+4)
+	for _, r := range results {
+		seen[r.Symbol] = true
+	}
+	out := make([]SearchResult, 0, len(results)+4)
+
+	// Direct spot *USDT query (e.g. "ANTUSDT", "SUIUSDT"): Yahoo Search uses
+	// "*-USD" and does not index Binance *USDT tickers, so synthesize the spot
+	// pair (and its companion .P perpetual) directly.
+	if norm := NormalizeSymbol(query); isStreamableCrypto(norm) {
+		if !seen[norm] {
+			seen[norm] = true
+			out = append(out, SearchResult{
+				Symbol:        norm,
+				DisplaySymbol: norm,
+				Name:          DisplayName(norm),
+				Exchange:      "BINANCE",
+				ExchDisp:      "Binance",
+				QuoteType:     "CRYPTOCURRENCY",
+				Category:      CategoryCrypto,
+				Score:         1000,
+			})
+		}
+		perp := norm + ".P"
+		if !seen[perp] {
+			seen[perp] = true
+			out = append(out, SearchResult{
+				Symbol:        perp,
+				DisplaySymbol: perp,
+				Name:          DisplayName(perp),
+				Exchange:      "BINANCE",
+				ExchDisp:      "Perp",
+				QuoteType:     "PERP",
+				Category:      CategoryCrypto,
+				Score:         999,
+			})
+		}
+	} else if IsCryptoFutures(norm) && !seen[norm] {
+		// Direct perpetual query (e.g. "BTCUSDT.P", "SOL-PERP", "AVAX-PERP"):
+		// synthesize a top-ranked hit so any USDT perpetual is immediately selectable.
+		seen[norm] = true
+		out = append(out, SearchResult{
+			Symbol:        norm,
+			DisplaySymbol: norm,
+			Name:          DisplayName(norm),
+			Exchange:      "BINANCE",
+			ExchDisp:      "Perp",
+			QuoteType:     "PERP",
+			Category:      CategoryCrypto,
+			Score:         1000,
+		})
+	}
+
+	// Merge matching perpetuals from the built-in catalog (e.g. typing "BTC" or "PERP").
+	for _, hit := range LocalSearch(query, searchLimit) {
+		if !IsCryptoFutures(hit.Symbol) || seen[hit.Symbol] {
+			continue
+		}
+		seen[hit.Symbol] = true
+		hit.ExchDisp = "Perp"
+		hit.QuoteType = "PERP"
+		out = append(out, hit)
+	}
+
+	out = append(out, results...)
+	if len(out) > searchLimit {
+		out = out[:searchLimit]
+	}
+	return out
 }

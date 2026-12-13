@@ -11,6 +11,7 @@ Pure Go, `CGO_ENABLED=0`, and MyGo v0.11.1's native `ui` rendering pipeline
 
 ```sh
 go tool mygo dev          # builds the dev .app bundle and launches it
+make release              # universal macOS .app (arm64 + amd64) & .dmg via scripts/release.sh
 CGO_ENABLED=0 go test ./...
 CGO_ENABLED=0 go test -race ./...
 go tool mygo vet .
@@ -22,6 +23,74 @@ running when the popover closes. Quit from the popover footer or the tray's
 right-click menu.
 
 ## Features
+
+**v0.4 — real-time efficiency, layout balance & v1.0 release readiness**
+
+- **Hybrid Binance WebSocket + smart polling**: streams live `*USDT` crypto
+  updates over Binance's public WebSocket mirror (`data-stream.binance.vision`,
+  proxy-aware with RFC 6455 Ping/Pong heartbeat and exponential reconnect),
+  falling back seamlessly to REST polling if blocked. The REST poller slows
+  down closed markets (`SessionClosed`), pauses while the Mac sleeps via
+  `mygo.Power`, and triggers an immediate lightweight refresh on wake or
+  flyout open if quotes are older than the interval.
+- **Layout balance & precision**: expanded right-aligned watchlist sparklines
+  beside compact status indicators (pinned dot + active alert bell badge) with
+  a non-shifting `.Absolute()` hover action overlay; 4dp/4-sig-fig FX unit
+  rates in the Converter (`1 USD = 6.6722 CNY`); symbol/name label
+  deduplication (`Detail: ANT`); expanded `3M`, `1Y`, and `YTD` chart tabs
+  backed by cached 1-year daily history; semantic directional/amber tray status
+  icons; and configurable Tray Display Format (`Standard`, `Compact`,
+  `Price Only`).
+- **Keyboard-first workflow & backup**: configurable macOS global toggle hotkey
+  (default `⌘⇧M`, recorded live in Settings), in-flyout `↑`/`↓` row selection,
+  `⌘F` / `/` search focus, `⌘C` copy formatted quote, `⌘R` refresh, `⌘,` open
+  Settings, `Enter` to open Yahoo Finance / TradingView, `Esc` layered
+  dismissal, and JSON backup Export/Import in Settings ▸ Data.
+- **Standalone Settings window** (`⌘,` or tray right-click ▸ `Settings`): a
+  single-instance `660×470` floating-sidebar dual-pane window in the Obsidian
+  Liquid Glass style with `General` (launch at login, hotkey recorder, refresh
+  interval, smart power), `Menu Bar` (live preview, tray format, ticker
+  rotation, `Green Up` / `Red Up` color convention), `Network` (system /
+  custom / direct proxy with a latency `Test`, WebSocket streaming toggle) and
+  `Data` (price alerts, cache, backup) tabs. Every change saves instantly; the
+  window hides on close and never dismisses on focus loss. The tray's
+  right-click menu is just `Refresh Now`, `Settings` and `Quit stocksF`.
+- **macOS universal packaging**: custom minimalist app icon (`icon.png` /
+  `icon.icns`), monochrome template menu bar icon, `Makefile`, and
+  `scripts/release.sh` building and verifying a universal (`arm64` + `x86_64`)
+  `.app` and `.dmg`.
+
+**v0.3 — data reliability, proxy resilience & visual craftsmanship**
+
+- Root cause fixed: a GUI-launched `.app` has no `*_PROXY` env vars, so Go's
+  default transport ignored the macOS system proxy and every Yahoo request
+  went direct into a 403 mainland-China geoblock. `internal/market/proxy.go`
+  now honors env proxies, then `scutil --proxy` (HTTP/HTTPS/SOCKS,
+  `ExceptionsList`, `ExcludeSimpleHostnames`, PAC degradation), then a
+  `custom` proxy URL, or `direct`. `⚙` in the footer edits this live.
+- Multi-provider chain with browser-like headers, exponential retries,
+  body-type validation (HTML geoblock / 451 / JS proof-of-work are provider
+  failures, never data), query1→query2 host fallback, singleflight request
+  dedup and an opt-in lazy Yahoo cookie/crumb manager:
+  Yahoo v8/search → Stooq CSV for equities/indices; Yahoo `=X` →
+  Frankfurter → ExchangeRate-API for FX; `data-api.binance.vision` →
+  CoinGecko for crypto. Stooq currently serves a SHA-256 JS challenge, so
+  it is detected and reported honestly rather than parsed.
+- **No fabricated prices.** The last-known-good quotes and full chart series
+  are persisted to `os.UserCacheDir()/stocksF/quotes.json`. Offline or
+  rate-limited runs show that real data badged `Stale · <age> (disk cache)`;
+  with no cache the UI shows an empty/error state. Degenerate chart ranges
+  (`17:58 -> 17:58`) are prevented in the data layer too.
+- Clickable `N errors` header opens an inline diagnostics panel with each
+  failed symbol, provider, HTTP status / timeout reason and the active proxy
+  state. `STOCKSF_DEBUG=1` logs the same per-symbol failures.
+- Dark Mode uses an opaque window-level scrim, higher-contrast secondary ink
+  and gridlines; watchlist rows rest clean (symbol/name, price, change,
+  sparkline, pinned dot) and reveal Pin/↑/↓/Alert/× on hover; the scroll
+  viewport is an exact whole number of rows, with a bottom fade only when
+  there is more to scroll; a single-line footer holds interval, Rotate,
+  Login, `⚙` and Quit. The converter formats fiat to 2 decimals and crypto
+  to 4–6.
 
 **v0.1 — MVP**
 
@@ -74,17 +143,27 @@ internal/config/           JSON preferences, alerts, ordering, rotation, login
 internal/market/           feeds, snapshots, search, session, FX math
   types.go                 models, catalog, series normalization, Convert/Rate
   v02.go                   sessions, search mapping, local catalog, alert crossing
+  diagnostics.go           Diagnostic type shown in the inline panel
+  proxy.go                 env / scutil --proxy / custom / direct transports
+  httpclient.go            shared proxy-aware client
+  providers.go             Yahoo, Stooq, Frankfurter, ExchangeRate, Binance, CoinGecko
+  chain.go                 ordered fallback, retries, singleflight dedup
+  crumb.go                 opt-in lazy Yahoo cookie/crumb manager
+  cache.go                 last-known-good snapshot on disk (os.UserCacheDir)
+  fetch.go                 shared HTTP fetch helpers + quote normalization
   search.go                Yahoo autocomplete client + offline fallback
-  fetch.go                 Yahoo v8 chart + Binance klines, retries, demo data
-  engine.go                goroutines, context timeouts, stale cache, subscribers
+  engine.go                goroutines, timeouts, backoff, subscribers, cache wiring
 internal/ui/               native tray, flyout, charts, converter
   app.go                   Tray, NewFlyout, actions, main-thread marshalling
   view.go                  sections, watchlist, converter, footer
   charts.go                crosshair, tooltip, dashed reference, dark-aware colours
+  theme.go                 scrim, secondary ink, grid ink, fade helpers
+  diagnostics.go           clickable error counter + inline diagnostics panel
+  settings.go              ⚙ proxy mode / custom URL editor
   search.go                debounced lookup + dropdown
   alerts.go                inline editor, one-shot evaluation, notifications
   tray.go                  rotation, flash/tint dot icon, login item
-  format.go                price/percent/amount formatting
+  format.go                price/percent/amount formatting (2dp fiat, 4-6dp crypto)
 ```
 
 The UI layer only reads immutable `market.Snapshot` values and writes
@@ -93,14 +172,12 @@ main thread and never stores `ui.Context` / `ui.Element` in app state.
 
 ## Data sources (public, zero-auth)
 
-| Asset class | Source | Example |
+| Asset class | Primary | Fallbacks |
 |---|---|---|
-| Stocks | Yahoo Finance v8 chart | `AAPL`, `NVDA` |
-| Indices | Yahoo Finance v8 chart | `^GSPC`, `^HSI` |
-| Commodities | Yahoo Finance v8 chart | `GC=F`, `CL=F` |
-| Forex | Yahoo Finance v8 chart | `USDCNY=X`, `EURUSD=X` |
-| Crypto | Binance klines | `BTCUSDT`, `ETHUSDT` |
-| Symbol search | Yahoo Finance v1 search | `q=nvidia&quotesCount=8&newsCount=0` |
+| Stocks / indices / commodities | Yahoo v8 chart (query1→query2) | Stooq CSV (currently gated by a JS proof-of-work challenge) |
+| Forex | Yahoo `=X` / Frankfurter `/v1/latest` + `/v1/{start}..` | `open.er-api.com/v6/latest/USD` (price only) |
+| Crypto | `data-api.binance.vision` klines | CoinGecko `market_chart` / `simple/price` |
+| Symbol search | Yahoo v1 search (query1→query2) | local catalog (`LocalSearch`) |
 
 One `range=1mo&interval=1h` request per instrument supplies the quote, the
 sparkline and the `1D`/`1W`/`1M` history. The engine caps concurrency at 6,
@@ -131,6 +208,7 @@ every refresh even when they are not on the watchlist.
   "rotateTray": false,
   "rotationSeconds": 5,
   "launchAtLogin": false,
+  "proxyMode": "system",
   "alerts": [
     { "symbol": "AAPL", "direction": "above", "target": 400, "armed": true }
   ]
@@ -142,27 +220,59 @@ Type a symbol and press Enter to add/remove it (aliases: `BTC`, `GOLD`,
 bar; `Rotate` cycles the whole watchlist. Alerts are one-shot: firing
 disarms them, so re-arm from the row's `Alert` action.
 
+`proxyMode` is `system` (env proxies → macOS `scutil --proxy`), `custom`
+(with `proxyUrl`, e.g. `http://127.0.0.1:7890`), or `direct`. Change it in
+the footer `⚙` panel; `Normalize()` clears `proxyUrl` unless the mode is
+`custom`. Disk cache lives at `~/Library/Caches/stocksF/quotes.json`.
+
 ## Tests
 
-78 unit tests (config persistence / alerts / ordering, classification,
+127 unit tests (config persistence / alerts / ordering, classification,
 series normalization, bidirectional FX + crypto conversion, concurrent
 refresh, stale/offline fallback, response parsing, retry/host fallback,
 session derivation, symbol search + offline fallback, escalating throttle
-backoff, and headless `ui.NewTester` views covering crosshair,
-autocomplete, reorder, alerts, rotation and login plumbing).
-`go test -race ./...` and `go tool mygo vet .` are clean.
+backoff, proxy parsing / exceptions / modes, provider chain + singleflight
+dedup, disk-cache round trips and stale badging, diagnostics, fiat/crypto
+formatting, and headless `ui.NewTester` views covering crosshair,
+autocomplete, reorder, alerts, rotation, login, diagnostics panel, proxy
+settings and dark theme). `go test -race ./...` and `go tool mygo vet .`
+are clean.
 
 Opt-in live smoke tests (skipped by default so the unit suite never needs
 the network):
 
 ```sh
-STOCKSF_LIVE=1 go test ./internal/market -run 'TestLiveEndpoints|TestLiveSearch|TestLiveEngine' -v
+STOCKSF_LIVE=1 CGO_ENABLED=0 go test ./internal/market -run 'TestLive.*' -v
+STOCKSF_DEBUG=1 go tool mygo dev   # logs per-symbol provider failures
 ```
 
+### Verified on-device (2026-12-11)
+
+- `go tool mygo dev` → `Errors: 0`, `ProxyState: system: http://127.0.0.1:7890`,
+  7 live quotes, no stale badge.
+- `proxyMode: custom` with `proxyUrl: http://127.0.0.1:7890` → `Errors: 0`,
+  `ProxyState: custom: http://127.0.0.1:7890`.
+- `proxyMode: direct` → 5/12 fail with Yahoo 403 / Stooq PoW in the
+  diagnostics data; the UI shows real cached prices badged
+  `Stale · 1m ago (disk cache)` and the tray shows `~`. No fabricated curve.
+- `go tool mygo build -skip-dmg` → `build/darwin-arm64/stocksF.app` (12.3 MB);
+  launched with `open` outside the terminal, `LSUIElement=true`,
+  `background only=true` (no Dock icon), cache `Errors: 0`, 7 live quotes,
+  no crash reports.
+
+Yahoo's direct 403 is a mainland-China geoblock at the network layer —
+browser headers or a crumb cannot fix it, only a different route can. Live
+probes showed `/v1/test/getcrumb` is 403/429 and a crumb is not required
+(`&crumb=bogus` still returns 200), so crumb handling is opt-in via
+`STOCKSF_YAHOO_CRUMB=1`. The proxy upstream is occasionally flaky (TLS /
+timeout windows), which the retries, provider fallbacks and escalating
+backoff absorb; a manual Refresh always bypasses the backoff.
+
 Not verifiable headlessly: real notification banners / the first permission
-prompt, SMAppService registration (requires a packaged `.app`), tray icon
-rendering and flash timing, pointer-driven crosshair scrubbing, and
-menu-bar dark/light transitions. Those were checked with `go tool mygo dev`
-on-device. Launch at Login should be enabled from a release build rather
-than the ad-hoc-signed dev bundle, whose identifier is
+prompt, SMAppService registration, actual NSPopover material and hover
+pixels, pointer-driven crosshair scrubbing, and menu-bar dark/light
+transitions. An NSPopover is not exposed as an AX window, so the diagnostics
+panel's click-to-open behavior was verified with `ui.NewTester`, not an
+AppleScript click. Launch at Login should be enabled from a release build
+rather than the ad-hoc-signed dev bundle, whose identifier is
 `com.example.stocksf.dev`.

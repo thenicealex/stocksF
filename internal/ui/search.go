@@ -57,7 +57,7 @@ func (a *App) applySearch(out *searchOutcome) {
 	if len(out.results) > maxSearchRows {
 		out.results = out.results[:maxSearchRows]
 	}
-	a.searchResults = out.results
+	a.searchResults = orderSearchResultsByGroup(out.results)
 	a.searchOffline = out.offline
 	if out.err != nil {
 		a.searchErr = shortError(out.err.Error())
@@ -116,7 +116,7 @@ func (a *App) searchChanged() {
 		fn = market.SearchSymbols
 	}
 	client := a.searchClient
-	gen, onMain := a.searchGen, a.ready
+	gen, onMain := a.searchGen, a.isReady()
 	var ctx context.Context
 	finish := func() {}
 	if onMain {
@@ -181,7 +181,8 @@ func (a *App) chooseSearchResult(i int) {
 		}
 	}
 	if a.engine != nil {
-		go a.engine.Refresh(context.Background())
+		ctx := a.engine.Context()
+		go a.engine.Refresh(ctx)
 	}
 
 	a.symbolInput = ""
@@ -195,52 +196,327 @@ func (a *App) chooseSearchResult(i int) {
 	a.updateTray()
 }
 
-// searchDropdown is an inline expanding list inside the flyout. MyGo's
-// Autocomplete is too plain to show name, exchange and asset class, so the
-// rows are hand-built and fully theme-aware.
+type searchGroup struct {
+	label string
+	order int
+	dot   mui.Color
+	items []searchIndexedItem
+}
+
+type searchIndexedItem struct {
+	idx    int
+	result market.SearchResult
+}
+
+func searchGroupMeta(r market.SearchResult) (string, int, mui.Color) {
+	if strings.EqualFold(strings.TrimSpace(r.QuoteType), "ETF") {
+		return "ETFS", 1, mui.RGB(139, 92, 246) // #8B5CF6 purple
+	}
+	switch r.Category {
+	case market.CategoryStocks:
+		return "STOCKS", 0, mui.RGB(59, 130, 246) // #3B82F6 blue
+	case market.CategoryIndices:
+		return "INDICES", 2, mui.RGB(6, 182, 212) // #06B6D4 cyan
+	case market.CategoryCommodities:
+		return "COMMODITIES", 3, mui.RGB(245, 158, 11) // #F59E0B amber
+	case market.CategoryForex:
+		return "FOREX", 4, mui.RGB(16, 185, 129) // #10B981 emerald
+	case market.CategoryCrypto:
+		return "CRYPTO", 5, mui.RGB(249, 115, 22) // #F97316 orange
+	default:
+		return "OTHER", 6, mui.RGB(148, 163, 184)
+	}
+}
+
+// orderSearchResultsByGroup stably orders results so keyboard navigation (↑↓)
+// traverses groups in exact top-to-bottom visual order.
+func orderSearchResultsByGroup(results []market.SearchResult) []market.SearchResult {
+	if len(results) <= 1 {
+		return results
+	}
+	groups := buildSearchGroups(results)
+	ordered := make([]market.SearchResult, 0, len(results))
+	for _, g := range groups {
+		for _, it := range g.items {
+			ordered = append(ordered, it.result)
+		}
+	}
+	return ordered
+}
+
+func buildSearchGroups(results []market.SearchResult) []searchGroup {
+	byLabel := make(map[string]*searchGroup, 4)
+	groups := make([]*searchGroup, 0, 4)
+	for i, r := range results {
+		label, order, dot := searchGroupMeta(r)
+		g, ok := byLabel[label]
+		if !ok {
+			g = &searchGroup{label: label, order: order, dot: dot}
+			byLabel[label] = g
+			groups = append(groups, g)
+		}
+		g.items = append(g.items, searchIndexedItem{idx: i, result: r})
+	}
+	// Stable insertion sort by group order (at most 7 groups).
+	for i := 1; i < len(groups); i++ {
+		for j := i; j > 0 && groups[j].order < groups[j-1].order; j-- {
+			groups[j], groups[j-1] = groups[j-1], groups[j]
+		}
+	}
+	out := make([]searchGroup, len(groups))
+	for i, g := range groups {
+		out[i] = *g
+	}
+	return out
+}
+
+func (a *App) isInWatchlist(sym string) bool {
+	if a.store == nil {
+		return false
+	}
+	target := market.NormalizeSymbol(sym)
+	for _, s := range a.store.Config().Watchlist {
+		if strings.EqualFold(s, target) {
+			return true
+		}
+	}
+	return false
+}
+
+// splitHighlight finds the first case-insensitive occurrence of query in text.
+func splitHighlight(text, query string) (before, match, after string, found bool) {
+	q := strings.TrimSpace(query)
+	if q == "" || text == "" {
+		return text, "", "", false
+	}
+	lowerText := strings.ToLower(text)
+	lowerQ := strings.ToLower(q)
+	pos := strings.Index(lowerText, lowerQ)
+	if pos < 0 {
+		return text, "", "", false
+	}
+	end := pos + len(lowerQ)
+	if end > len(text) {
+		return text, "", "", false
+	}
+	return text[:pos], text[pos:end], text[end:], true
+}
+
+func renderHighlightedText(
+	c *mui.Context,
+	ds DesignTokens,
+	key, text, query, font string,
+	size float32,
+	bold bool,
+	ink mui.Color,
+	ellipsis bool,
+) {
+	pillBg := mui.RGBA(59, 130, 246, 0.16)
+	pillInk := mui.RGB(37, 99, 235)
+	if ds.Dark {
+		pillBg = mui.RGBA(56, 189, 248, 0.24)
+		pillInk = mui.RGB(125, 211, 252)
+	}
+	before, match, after, found := splitHighlight(text, query)
+	if !found {
+		t := mui.Text(c, text).FontSize(size).TextColor(ink).SingleLine()
+		if font != "" {
+			t.Font(font)
+		}
+		if bold {
+			t.Bold()
+		}
+		if ellipsis {
+			t.Ellipsis("…")
+		}
+		return
+	}
+	mui.Row(c.Key(key)).Gap(0).AlignItems(mui.Center).Children(func() {
+		if before != "" {
+			t := mui.Text(c, before).FontSize(size).TextColor(ink).SingleLine().NoWrap()
+			if font != "" {
+				t.Font(font)
+			}
+			if bold {
+				t.Bold()
+			}
+		}
+		mui.Box(c.Key(key+":hl")).
+			Radius(4).Padding(1, 3).Shrink(0).
+			Background(pillBg).
+			Children(func() {
+				t := mui.Text(c, match).FontSize(size).TextColor(pillInk).SingleLine().NoWrap()
+				if font != "" {
+					t.Font(font)
+				}
+				if bold {
+					t.Bold()
+				}
+			})
+		if after != "" {
+			t := mui.Text(c, after).FontSize(size).TextColor(ink).SingleLine()
+			if font != "" {
+				t.Font(font)
+			}
+			if bold {
+				t.Bold()
+			}
+			if ellipsis {
+				t.Ellipsis("…")
+			}
+		}
+	})
+}
+
+// searchDropdown renders the grouped glass autocomplete card with colored
+// category dots, inline query highlight pills, right-aligned exchange codes,
+// and circular + / ✓ watchlist action buttons.
 func (a *App) searchDropdown(c *mui.Context, t *mui.Theme) {
 	if a.searchDismissed || a.searchQuery == "" || len(a.searchResults) == 0 {
 		return
 	}
+	ds := tokens(t)
 	n := min(len(a.searchResults), maxSearchRows)
-	status := "live results · ↑↓ then Enter"
-	if a.searchOffline {
-		status = "offline suggestions · ↑↓ then Enter"
+	groups := buildSearchGroups(a.searchResults[:n])
+
+	scrimBg := mui.RGBA(244, 247, 252, 0.56)
+	cardBg := mui.RGBA(255, 255, 255, 0.96)
+	nameInk := ds.TextSecondary
+	selBg := mui.RGBA(59, 130, 246, 0.09)
+	selRim := mui.RGBA(59, 130, 246, 0.36)
+	hoverBg := mui.RGBA(15, 23, 42, 0.04)
+	plusBg := mui.RGBA(15, 23, 42, 0.06)
+	plusBgHover := mui.RGBA(15, 23, 42, 0.12)
+	checkBg := mui.RGBA(16, 185, 129, 0.14)
+	if ds.Dark {
+		scrimBg = mui.RGBA(9, 13, 22, 0.54)
+		cardBg = mui.RGBA(14, 20, 33, 0.96)
+		nameInk = mui.RGB(186, 198, 214)
+		selBg = mui.RGBA(37, 74, 132, 0.46)
+		selRim = mui.RGBA(96, 165, 250, 0.45)
+		hoverBg = mui.RGBA(148, 163, 184, 0.08)
+		plusBg = mui.RGBA(148, 163, 184, 0.14)
+		plusBgHover = mui.RGBA(148, 163, 184, 0.24)
+		checkBg = mui.RGBA(16, 185, 129, 0.20)
 	}
-	if a.searchErr != "" {
-		status = a.searchErr
+
+	// Top offset sits directly below the top bar's search well (padding 8 +
+	// statusrow 28 + gap 8 + tabs 30 + gap 8 + symbolrow 32 + gap 6 = 120).
+	dropdownTop := SpaceMD + 28 + SpaceMD + 30 + SpaceMD + ds.HeightMD + 6
+	if a.symbolHintText() != "" {
+		dropdownTop += 18
 	}
-	mui.Column(c.Key("searchDropdown")).Gap(1).Padding(3).
-		Background(t.Surface).Border(1, t.Border).Radius(5).Children(func() {
-		mui.Text(c, status).FontSize(8).TextColor(t.TextMuted).SingleLine()
-		for i := 0; i < n; i++ {
-			r := a.searchResults[i]
-			i := i
-			row := mui.Row(c.Key(fmt.Sprintf("search:%d:%s", i, r.Symbol))).
-				Height(28).Gap(4).Padding(0, 4).AlignItems(mui.Center).Radius(4).
-				Label("Pick " + r.Symbol).
-				OnClick(func() { a.chooseSearchResult(i) })
-			hovered := row.Hovered()
-			switch {
-			case i == a.searchSel:
-				row.Background(t.Accent.Alpha(0.18))
-			case hovered:
-				row.Background(t.SurfaceHover)
-			default:
-				row.Background(mui.Transparent)
+
+	// Subtle translucent veil over the underlying Watchlist/Detail cards;
+	// clicking outside the floating panel dismisses the dropdown.
+	mui.Box(c.Key("searchBackdrop")).
+		Absolute().Left(0).Right(0).Top(dropdownTop - 4).Bottom(0).
+		Radius(ds.RadiusFlyout).
+		Background(scrimBg).
+		OnClick(a.dismissSearch)
+
+	drop := mui.Column(c.Key("searchDropdown")).
+		Absolute().Left(SpaceLG).Right(SpaceLG).Top(dropdownTop).
+		Gap(4).Padding(10, 12).
+		Background(cardBg).Radius(ds.RadiusCard).
+		Shadow(0, 14, 32, 0, ds.ShadowSoft).
+		DrawOver(func(p *mui.Painter, r mui.Rect) {
+			pt := tokens(p.Theme())
+			paintGlassRim(p, r, pt.RadiusCard, pt.RimTop, pt.RimBottom)
+		})
+	drop.Transition(mui.ElementTransition{
+		Animation:    &MotionPanel,
+		ExitDuration: 120 * time.Millisecond,
+		Enter:        &mui.Motion{Opacity: 0, Y: -6},
+		Exit:         &mui.Motion{Opacity: 0, Y: -4},
+	})
+	drop.Children(func() {
+		if a.searchErr != "" {
+			mui.Text(c, a.searchErr).FontSize(ds.FontCaption).TextColor(ds.Warning).SingleLine()
+		}
+		for gi, g := range groups {
+			if gi > 0 {
+				mui.Box(c.Key("searchDiv:" + g.label)).Height(1).Background(ds.BorderSubtle)
 			}
-			row.Children(func() {
-				mui.Text(c, r.Symbol).Font("monospace").FontSize(10).Bold().
-					Width(84).SingleLine()
-				mui.Text(c, r.Name).FontSize(9).Grow(1).SingleLine().Ellipsis("…")
-				exchange := r.ExchDisp
-				if exchange == "" {
-					exchange = r.Exchange
-				}
-				mui.Text(c, exchange).FontSize(8).TextColor(t.TextMuted).
-					Width(64).SingleLine()
-				mui.Badge(c, string(r.Category)).TextColor(t.TextMuted)
+			mui.Row(c.Key("searchHdr:"+g.label)).Padding(3, 6).AlignItems(mui.Center).Children(func() {
+				mui.Text(c, g.label).FontSize(9.5).TextColor(ds.TextMuted).SingleLine()
+				mui.Spacer(c)
+				mui.Textf(c, "%d", len(g.items)).Font(FontMono).FontSize(9.5).TextColor(ds.TextMuted).SingleLine()
 			})
+			for _, item := range g.items {
+				idx := item.idx
+				r := item.result
+				inList := a.isInWatchlist(r.Symbol)
+				row := mui.Row(c.Key(fmt.Sprintf("search:%d:%s", idx, r.Symbol))).
+					Height(38).Gap(8).Padding(0, 8).AlignItems(mui.Center).Radius(ds.RadiusRow).
+					Label("Pick " + r.Symbol).
+					OnClick(func() { a.chooseSearchResult(idx) })
+				hovered := row.Hovered()
+				switch {
+				case idx == a.searchSel:
+					row.Background(selBg).DrawOver(func(p *mui.Painter, rect mui.Rect) {
+						paintGlassRim(p, rect, ds.RadiusRow, selRim, selRim.Alpha(0.65))
+					})
+				case hovered:
+					row.Background(hoverBg)
+				default:
+					row.Background(mui.Transparent)
+				}
+				row.Children(func() {
+					// Colored category dot
+					mui.Box(c.Key(fmt.Sprintf("sdot:%d:%s", idx, r.Symbol))).
+						Size(6, 6).Radius(3).Shrink(0).Background(g.dot)
+
+					// Symbol with inline query highlight pill
+					mui.Row(c.Key(fmt.Sprintf("ssym:%d:%s", idx, r.Symbol))).
+						Width(62).Shrink(0).AlignItems(mui.Center).Children(func() {
+						renderHighlightedText(c, ds, fmt.Sprintf("ssymt:%d:%s", idx, r.Symbol),
+							r.Symbol, a.searchQuery, FontMono, 11.5, true, ds.TextPrimary, false)
+					})
+
+					// Instrument name with inline query highlight pill
+					mui.Row(c.Key(fmt.Sprintf("sname:%d:%s", idx, r.Symbol))).
+						Grow(1).AlignItems(mui.Center).Children(func() {
+						renderHighlightedText(c, ds, fmt.Sprintf("snamet:%d:%s", idx, r.Symbol),
+							symbolSubtitle(r.Symbol, r.Name), a.searchQuery, "", 11, false, nameInk, true)
+					})
+
+					// Right-aligned exchange label
+					exchange := strings.ToUpper(strings.TrimSpace(r.ExchDisp))
+					if exchange == "" {
+						exchange = strings.ToUpper(strings.TrimSpace(r.Exchange))
+					}
+					mui.Column(c.Key(fmt.Sprintf("sexch:%d:%s", idx, r.Symbol))).
+						Width(48).Shrink(0).AlignItems(mui.End).Justify(mui.Center).Children(func() {
+						mui.Text(c, exchange).FontSize(9.5).TextColor(ds.TextMuted).SingleLine()
+					})
+
+					// Circular + / ✓ watchlist action button
+					btn := mui.Row(c.Key(fmt.Sprintf("sact:%d:%s", idx, r.Symbol))).
+						Size(24, 24).Radius(12).Shrink(0).
+						AlignItems(mui.Center).Justify(mui.Center).
+						OnClick(func() { a.chooseSearchResult(idx) })
+					if inList {
+						btn.Label("Added " + r.Symbol).Background(checkBg).
+							Children(func() {
+								RenderIcon(c, IconCheck, 11.5, ds.Positive)
+							})
+					} else {
+						btnHover := btn.Hovered()
+						ink := ds.TextSecondary
+						if btnHover {
+							btn.Background(plusBgHover)
+							ink = ds.TextPrimary
+						} else {
+							btn.Background(plusBg)
+						}
+						btn.Label("Add " + r.Symbol).
+							Children(func() {
+								RenderIcon(c, IconPlus, 11.5, ink)
+							})
+					}
+				})
+			}
 		}
 	})
 }

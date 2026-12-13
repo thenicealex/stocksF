@@ -219,3 +219,90 @@ func TestV02DefaultsNormalize(t *testing.T) {
 		t.Fatalf("normalize = %+v", c)
 	}
 }
+
+func TestV04TrayFormatHotkeyAndImportExport(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+		ok   bool
+	}{
+		{"⌘⇧M", "Cmd+Shift+M", true},
+		{"CmdOrCtrl+Shift+m", "CmdOrCtrl+Shift+M", true},
+		{"⌃⌥Space", "Ctrl+Alt+Space", true},
+		{"", "", true},
+		{"off", "", true},
+		{"M", "", false},
+		{"BadMod+M", "", false},
+	}
+	for _, tc := range cases {
+		got, ok := NormalizeHotkey(tc.in)
+		if ok != tc.ok || got != tc.want {
+			t.Errorf("NormalizeHotkey(%q) = (%q, %v), want (%q, %v)", tc.in, got, ok, tc.want, tc.ok)
+		}
+	}
+
+	dir := t.TempDir()
+	src, err := OpenAt(filepath.Join(dir, "src.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := src.Update(func(c *Config) {
+		c.Watchlist = []string{"BTCUSDT", "ETHUSDT", "AAPL"}
+		c.Pinned = "BTCUSDT"
+		c.SetAlert(Alert{Symbol: "BTCUSDT", Direction: AlertAbove, Target: 105000})
+		c.ProxyMode = ProxyCustom
+		c.ProxyURL = "http://127.0.0.1:7890"
+		c.TrayFormat = TrayCompact
+		c.GlobalHotkey = "⌘⇧K"
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	backupPath := filepath.Join(dir, "backup.json")
+	if err := src.ExportFile(backupPath); err != nil {
+		t.Fatalf("ExportFile: %v", err)
+	}
+
+	dst, err := OpenAt(filepath.Join(dir, "dst.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := dst.ImportFile(backupPath); err != nil {
+		t.Fatalf("ImportFile: %v", err)
+	}
+	if !reflect.DeepEqual(dst.Config(), src.Config()) {
+		t.Fatalf("imported config = %+v, want %+v", dst.Config(), src.Config())
+	}
+	if dst.Config().GlobalHotkey != "Cmd+Shift+K" || dst.Config().TrayFormat != TrayCompact {
+		t.Fatalf("v0.4 fields not preserved: %+v", dst.Config())
+	}
+
+	// Partial JSON backups overlay cleanly onto existing settings.
+	if err := dst.ImportJSON([]byte(`{"watchlist":["nvda","solusdt"],"trayFormat":"price","globalHotkey":""}`)); err != nil {
+		t.Fatalf("partial ImportJSON: %v", err)
+	}
+	after := dst.Config()
+	if !reflect.DeepEqual(after.Watchlist, []string{"NVDA", "SOLUSDT"}) ||
+		after.Pinned != "NVDA" || after.TrayFormat != TrayPriceOnly || after.GlobalHotkey != "" {
+		t.Fatalf("partial overlay failed: %+v", after)
+	}
+	// Proxy settings from before the partial import remain intact.
+	if after.ProxyMode != ProxyCustom || after.ProxyURL != "http://127.0.0.1:7890" {
+		t.Fatalf("partial import wiped unrelated proxy settings: %+v", after)
+	}
+
+	// Invalid or unrelated payloads must fail without mutating the store.
+	beforeFail := dst.Config()
+	for _, bad := range []string{
+		`{not json`,
+		`{"unrelated": 123}`,
+		`{"proxyMode": "custom", "proxyUrl": "ftp://bad"}`,
+	} {
+		if err := dst.ImportJSON([]byte(bad)); err == nil {
+			t.Fatalf("expected ImportJSON(%s) to fail", bad)
+		}
+	}
+	if !reflect.DeepEqual(dst.Config(), beforeFail) {
+		t.Fatalf("failed import mutated store: %+v", dst.Config())
+	}
+}

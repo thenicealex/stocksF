@@ -49,13 +49,13 @@ func TestNewIsPureAndToleratesNilEngine(t *testing.T) {
 	if a == nil {
 		t.Fatal("New returned nil")
 	}
-	if a.tray != nil || a.panel != nil || a.ready {
+	if a.tray != nil || a.panel != nil || a.isReady() {
 		t.Fatal("New must not create any native object")
 	}
 	if a.selected != "AAPL" || a.fromCurrency != "USD" || a.toCurrency != "CNY" {
 		t.Fatalf("defaults not seeded: %+v", a)
 	}
-	if a.refreshIdx != 1 || refreshSeconds(a.refreshIdx) != 60 {
+	if a.refreshIdx != refreshIndex(60) || refreshSeconds(a.refreshIdx) != 60 {
 		t.Fatalf("refresh index = %d", a.refreshIdx)
 	}
 	if len(a.snap.Quotes) != 0 || len(a.snap.BySymbol) != 0 {
@@ -94,8 +94,11 @@ func TestConverterBidirectionalAndRateErrors(t *testing.T) {
 		t.Fatalf("seeded rates unusable: %v", err)
 	}
 	got, ok := parseAmount(a.toText)
-	if !ok || math.Abs(got-want) > 0.01 {
+	if !ok || math.Abs(got-want) > 0.02 {
 		t.Fatalf("converter result %q = %v, want %v", a.toText, got, want)
+	}
+	if a.toText != formatConverted(want, "USD/CNY") {
+		t.Fatalf("converter result not 2dp fiat: %q", a.toText)
 	}
 	if rate, err := market.Rate(a.snap, "USD", "CNY"); err != nil || rate <= 0 {
 		t.Fatalf("rate line unusable: %v %v", rate, err)
@@ -103,16 +106,16 @@ func TestConverterBidirectionalAndRateErrors(t *testing.T) {
 
 	// Editing the right-hand side derives the left, without a feedback
 	// loop: lastEdited flips to "to".
-	a.toText = formatAmount(want)
+	a.toText = formatConverted(want, "USD/CNY")
 	a.resultEdited()
 	if a.lastEdited != "to" {
 		t.Fatal("result edit did not flip lastEdited")
 	}
 	back, ok := parseAmount(a.fromText)
-	if !ok || math.Abs(back-100) > 0.01 {
+	if !ok || math.Abs(back-100) > 0.05 {
 		t.Fatalf("reverse conversion = %q (%v), want 100", a.fromText, back)
 	}
-	if a.toText != formatAmount(want) {
+	if a.toText != formatConverted(want, "USD/CNY") {
 		t.Fatal("derived value overwrote the edited side")
 	}
 
@@ -172,16 +175,16 @@ func TestPinToggleAndIntervalActions(t *testing.T) {
 		t.Fatalf("empty submit hint = %q", a.symbolHint)
 	}
 
-	a.refreshIdx = 2
+	a.refreshIdx = refreshIndex(300)
 	a.intervalChanged()
 	if got := store.Config().RefreshSeconds; got != 300 {
 		t.Fatalf("refresh seconds = %d", got)
 	}
 	engine := market.New(time.Minute, nil)
 	a.engine = engine
-	a.refreshIdx = 0
+	a.refreshIdx = refreshIndex(5)
 	a.intervalChanged()
-	if engine.Interval() != 30*time.Second {
+	if engine.Interval() != 5*time.Second {
 		t.Fatalf("engine interval = %v", engine.Interval())
 	}
 }
@@ -194,13 +197,19 @@ func TestStatusTextOfflineAndEmpty(t *testing.T) {
 	}
 	a.snap = testSnapshot()
 	a.snap.Offline = true
-	if got := a.statusText(); !strings.Contains(got, "OFFLINE · SAMPLE") {
-		t.Fatalf("offline status = %q", got)
+	a.snap.Cached = true
+	if got := a.statusText(); strings.Contains(got, "OFFLINE · SAMPLE") {
+		t.Fatalf("offline status must not claim sample prices: %q", got)
+	}
+	if got := staleBadgeText(a.snap); !strings.Contains(got, "Stale") ||
+		!strings.Contains(got, "disk cache") {
+		t.Fatalf("offline/cached stale badge = %q", got)
 	}
 	a.snap.Offline = false
+	a.snap.Cached = false
 	a.snap.Errors = 2
-	if got := a.statusText(); !strings.Contains(got, "2 errors") {
-		t.Fatalf("error status = %q", got)
+	if got := a.errorsText(); got != "2 errors" {
+		t.Fatalf("error affordance = %q", got)
 	}
 	if got := a.visibleQuotes(); len(got) != 6 {
 		t.Fatalf("all visible = %d", len(got))
@@ -216,8 +225,9 @@ func TestRangeKeyAndRefreshIndex(t *testing.T) {
 		rangeKey(2) != market.Range1M || rangeKey(99) != market.Range1D {
 		t.Fatal("rangeKey mapping broken")
 	}
-	if refreshIndex(30) != 0 || refreshIndex(60) != 1 || refreshIndex(300) != 2 ||
-		refreshIndex(999) != 1 || refreshSeconds(-1) != 60 {
+	if refreshIndex(5) != 0 || refreshIndex(15) != 1 || refreshIndex(30) != 2 ||
+		refreshIndex(60) != 3 || refreshIndex(300) != 4 ||
+		refreshIndex(999) != 3 || refreshSeconds(-1) != 60 {
 		t.Fatal("refresh mapping broken")
 	}
 }

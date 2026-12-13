@@ -1,5 +1,6 @@
 /build/
 /.mygo/
+.agents/
 mygo_windows_*.syso
 .alma-snapshots
 

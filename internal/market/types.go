@@ -25,10 +25,18 @@ const (
 
 // Range labels of the detail chart and their look-back windows.
 const (
-	Range1D = "1D"
-	Range1W = "1W"
-	Range1M = "1M"
+	Range1D  = "1D"
+	Range1W  = "1W"
+	Range1M  = "1M"
+	Range3M  = "3M"
+	Range1Y  = "1Y"
+	RangeYTD = "YTD"
 )
+
+// ChartRanges returns all detail chart timeframes in display order.
+func ChartRanges() []string {
+	return []string{Range1D, Range1W, Range1M, Range3M, Range1Y, RangeYTD}
+}
 
 // Session is the market session a quote belongs to. Yahoo's v8 chart meta
 // has no marketState field, so it is derived from currentTradingPeriod.
@@ -64,60 +72,69 @@ type instrument struct {
 // catalog gives the well-known symbols a human name and quote currency.
 // Everything else is classified by its suffix and defaults to USD.
 var catalog = map[string]instrument{
-	"AAPL":     {"Apple Inc.", "USD", CategoryStocks},
-	"NVDA":     {"NVIDIA Corp.", "USD", CategoryStocks},
-	"MSFT":     {"Microsoft Corp.", "USD", CategoryStocks},
-	"TSLA":     {"Tesla Inc.", "USD", CategoryStocks},
-	"AMZN":     {"Amazon.com Inc.", "USD", CategoryStocks},
-	"GOOGL":    {"Alphabet Inc.", "USD", CategoryStocks},
-	"META":     {"Meta Platforms", "USD", CategoryStocks},
-	"^GSPC":    {"S&P 500", "USD", CategoryIndices},
-	"^DJI":     {"Dow Jones Industrial", "USD", CategoryIndices},
-	"^IXIC":    {"Nasdaq Composite", "USD", CategoryIndices},
-	"^NDX":     {"Nasdaq 100", "USD", CategoryIndices},
-	"^HSI":     {"Hang Seng Index", "HKD", CategoryIndices},
-	"^N225":    {"Nikkei 225", "JPY", CategoryIndices},
-	"^FTSE":    {"FTSE 100", "GBP", CategoryIndices},
-	"GC=F":     {"Gold Futures", "USD", CategoryCommodities},
-	"SI=F":     {"Silver Futures", "USD", CategoryCommodities},
-	"CL=F":     {"WTI Crude Oil", "USD", CategoryCommodities},
-	"BZ=F":     {"Brent Crude Oil", "USD", CategoryCommodities},
-	"HG=F":     {"Copper Futures", "USD", CategoryCommodities},
-	"NG=F":     {"Natural Gas", "USD", CategoryCommodities},
-	"USDCNY=X": {"USD / CNY", "CNY", CategoryForex},
-	"USDHKD=X": {"USD / HKD", "HKD", CategoryForex},
-	"USDJPY=X": {"USD / JPY", "JPY", CategoryForex},
-	"EURUSD=X": {"EUR / USD", "USD", CategoryForex},
-	"GBPUSD=X": {"GBP / USD", "USD", CategoryForex},
-	"USDCHF=X": {"USD / CHF", "CHF", CategoryForex},
-	"BTCUSDT":  {"Bitcoin / Tether", "USDT", CategoryCrypto},
-	"ETHUSDT":  {"Ethereum / Tether", "USDT", CategoryCrypto},
-	"SOLUSDT":  {"Solana / Tether", "USDT", CategoryCrypto},
-	"BNBUSDT":  {"BNB / Tether", "USDT", CategoryCrypto},
-	"AMD":      {"Advanced Micro Devices", "USD", CategoryStocks},
-	"INTC":     {"Intel Corp.", "USD", CategoryStocks},
-	"NFLX":     {"Netflix Inc.", "USD", CategoryStocks},
-	"JPM":      {"JPMorgan Chase", "USD", CategoryStocks},
-	"V":        {"Visa Inc.", "USD", CategoryStocks},
-	"WMT":      {"Walmart Inc.", "USD", CategoryStocks},
-	"COST":     {"Costco Wholesale", "USD", CategoryStocks},
-	"AMDUSDT":  {"AMD / Tether", "USDT", CategoryCrypto},
-	"XRPUSDT":  {"XRP / Tether", "USDT", CategoryCrypto},
-	"DOGEUSDT": {"Dogecoin / Tether", "USDT", CategoryCrypto},
-	"USDCAD=X": {"USD / CAD", "CAD", CategoryForex},
-	"AUDUSD=X": {"AUD / USD", "USD", CategoryForex},
-	"^VIX":     {"CBOE Volatility Index", "USD", CategoryIndices},
-	"^RUT":     {"Russell 2000", "USD", CategoryIndices},
-	"ZC=F":     {"Corn Futures", "USD", CategoryCommodities},
-	"KC=F":     {"Coffee Futures", "USD", CategoryCommodities},
+	"AAPL":       {"Apple Inc.", "USD", CategoryStocks},
+	"NVDA":       {"NVIDIA Corp.", "USD", CategoryStocks},
+	"MSFT":       {"Microsoft Corp.", "USD", CategoryStocks},
+	"TSLA":       {"Tesla Inc.", "USD", CategoryStocks},
+	"AMZN":       {"Amazon.com Inc.", "USD", CategoryStocks},
+	"GOOGL":      {"Alphabet Inc.", "USD", CategoryStocks},
+	"META":       {"Meta Platforms", "USD", CategoryStocks},
+	"^GSPC":      {"S&P 500", "USD", CategoryIndices},
+	"^DJI":       {"Dow Jones Industrial", "USD", CategoryIndices},
+	"^IXIC":      {"Nasdaq Composite", "USD", CategoryIndices},
+	"^NDX":       {"Nasdaq 100", "USD", CategoryIndices},
+	"^HSI":       {"Hang Seng Index", "HKD", CategoryIndices},
+	"^N225":      {"Nikkei 225", "JPY", CategoryIndices},
+	"^FTSE":      {"FTSE 100", "GBP", CategoryIndices},
+	"GC=F":       {"Gold Futures", "USD", CategoryCommodities},
+	"SI=F":       {"Silver Futures", "USD", CategoryCommodities},
+	"CL=F":       {"WTI Crude Oil", "USD", CategoryCommodities},
+	"BZ=F":       {"Brent Crude Oil", "USD", CategoryCommodities},
+	"HG=F":       {"Copper Futures", "USD", CategoryCommodities},
+	"NG=F":       {"Natural Gas", "USD", CategoryCommodities},
+	"USDCNY=X":   {"USD / CNY", "CNY", CategoryForex},
+	"USDHKD=X":   {"USD / HKD", "HKD", CategoryForex},
+	"USDJPY=X":   {"USD / JPY", "JPY", CategoryForex},
+	"EURUSD=X":   {"EUR / USD", "USD", CategoryForex},
+	"GBPUSD=X":   {"GBP / USD", "USD", CategoryForex},
+	"USDCHF=X":   {"USD / CHF", "CHF", CategoryForex},
+	"BTCUSDT":    {"Bitcoin / Tether", "USDT", CategoryCrypto},
+	"ETHUSDT":    {"Ethereum / Tether", "USDT", CategoryCrypto},
+	"SOLUSDT":    {"Solana / Tether", "USDT", CategoryCrypto},
+	"BNBUSDT":    {"BNB / Tether", "USDT", CategoryCrypto},
+	"BTCUSDT.P":  {"Bitcoin Perp", "USDT", CategoryCrypto},
+	"ETHUSDT.P":  {"Ethereum Perp", "USDT", CategoryCrypto},
+	"SOLUSDT.P":  {"Solana Perp", "USDT", CategoryCrypto},
+	"BNBUSDT.P":  {"BNB Perp", "USDT", CategoryCrypto},
+	"XRPUSDT.P":  {"XRP Perp", "USDT", CategoryCrypto},
+	"DOGEUSDT.P": {"Dogecoin Perp", "USDT", CategoryCrypto},
+	"AMD":        {"Advanced Micro Devices", "USD", CategoryStocks},
+	"INTC":       {"Intel Corp.", "USD", CategoryStocks},
+	"NFLX":       {"Netflix Inc.", "USD", CategoryStocks},
+	"JPM":        {"JPMorgan Chase", "USD", CategoryStocks},
+	"V":          {"Visa Inc.", "USD", CategoryStocks},
+	"WMT":        {"Walmart Inc.", "USD", CategoryStocks},
+	"COST":       {"Costco Wholesale", "USD", CategoryStocks},
+	"AMDUSDT":    {"AMD / Tether", "USDT", CategoryCrypto},
+	"XRPUSDT":    {"XRP / Tether", "USDT", CategoryCrypto},
+	"DOGEUSDT":   {"Dogecoin / Tether", "USDT", CategoryCrypto},
+	"USDCAD=X":   {"USD / CAD", "CAD", CategoryForex},
+	"AUDUSD=X":   {"AUD / USD", "USD", CategoryForex},
+	"^VIX":       {"CBOE Volatility Index", "USD", CategoryIndices},
+	"^RUT":       {"Russell 2000", "USD", CategoryIndices},
+	"ZC=F":       {"Corn Futures", "USD", CategoryCommodities},
+	"KC=F":       {"Coffee Futures", "USD", CategoryCommodities},
 }
+
+const maxDiscoveredInstruments = 128
 
 // discovered holds instruments the user picked from live symbol search.
 // It is guarded because the search runs on a goroutine while the view and
 // the engine read names and categories on the main thread.
 var discovered = struct {
 	sync.RWMutex
-	m map[string]instrument
+	m     map[string]instrument
+	order []string
 }{m: make(map[string]instrument)}
 
 // RegisterInstrument teaches the catalog about a symbol found via search,
@@ -134,6 +151,14 @@ func RegisterInstrument(symbol, name, currency string, category Category) {
 		category = Classify(symbol)
 	}
 	discovered.Lock()
+	if _, exists := discovered.m[symbol]; !exists {
+		if len(discovered.m) >= maxDiscoveredInstruments && len(discovered.order) > 0 {
+			evict := discovered.order[0]
+			discovered.order = discovered.order[1:]
+			delete(discovered.m, evict)
+		}
+		discovered.order = append(discovered.order, symbol)
+	}
 	discovered.m[symbol] = instrument{name: name, currency: currency, category: category}
 	discovered.Unlock()
 }
@@ -182,6 +207,20 @@ var aliases = map[string]string{
 	"GBP/USD": "GBPUSD=X", "GBPUSD": "GBPUSD=X",
 }
 
+// IsCryptoFutures reports whether symbol denotes a USDT-margined crypto
+// perpetual futures contract (TradingView convention: e.g. BTCUSDT.P).
+func IsCryptoFutures(symbol string) bool {
+	s := strings.ToUpper(strings.TrimSpace(symbol))
+	return strings.HasSuffix(s, "USDT.P") && len(s) > len("USDT.P")
+}
+
+// CryptoFuturesBaseSymbol strips the .P suffix from a perpetual futures symbol
+// to produce the exchange contract pair (e.g. BTCUSDT.P -> BTCUSDT).
+func CryptoFuturesBaseSymbol(symbol string) string {
+	s := strings.ToUpper(strings.TrimSpace(symbol))
+	return strings.TrimSuffix(s, ".P")
+}
+
 // NormalizeSymbol turns what a user types into a feed symbol.
 func NormalizeSymbol(s string) string {
 	s = strings.ToUpper(strings.TrimSpace(s))
@@ -191,6 +230,29 @@ func NormalizeSymbol(s string) string {
 	}
 	if alias, ok := aliases[s]; ok {
 		return alias
+	}
+	if IsCryptoFutures(s) {
+		return s
+	}
+	for _, suffix := range []string{"USDT-PERP", "USDT_PERP", "USDTPERP"} {
+		if strings.HasSuffix(s, suffix) && len(s) > len(suffix) {
+			return strings.TrimSuffix(s, suffix) + "USDT.P"
+		}
+	}
+	for _, suffix := range []string{"-PERP", "_PERP"} {
+		if strings.HasSuffix(s, suffix) && len(s) > len(suffix) {
+			base := strings.TrimSuffix(s, suffix)
+			if strings.HasSuffix(base, "USDT") && len(base) > len("USDT") {
+				return base + ".P"
+			}
+			return base + "USDT.P"
+		}
+	}
+	if strings.HasSuffix(s, ".P") && len(s) > len(".P") {
+		base := strings.TrimSuffix(s, ".P")
+		if alias, ok := aliases[base]; ok && strings.HasSuffix(alias, "USDT") {
+			return alias + ".P"
+		}
 	}
 	// A bare fiat pair such as "CNY=X" or a bare crypto base gets a
 	// predictable completion rather than a failing request.
@@ -207,7 +269,7 @@ func Classify(symbol string) Category {
 		return known.category
 	}
 	switch {
-	case strings.HasSuffix(symbol, "USDT"):
+	case IsCryptoFutures(symbol), strings.HasSuffix(symbol, "USDT"):
 		return CategoryCrypto
 	case strings.HasSuffix(symbol, "=X"):
 		return CategoryForex
@@ -231,7 +293,7 @@ func Currency(symbol string) string {
 			return base[len(base)-3:]
 		}
 	}
-	if strings.HasSuffix(symbol, "USDT") {
+	if IsCryptoFutures(symbol) || strings.HasSuffix(symbol, "USDT") {
 		return "USDT"
 	}
 	return "USD"
@@ -241,6 +303,16 @@ func Currency(symbol string) string {
 func DisplayName(symbol string) string {
 	if known, ok := lookup(symbol); ok && known.name != "" {
 		return known.name
+	}
+	if IsCryptoFutures(symbol) {
+		base := strings.TrimSuffix(CryptoFuturesBaseSymbol(symbol), "USDT")
+		if base != "" {
+			return base + " / USDT Perp"
+		}
+	}
+	if strings.HasSuffix(symbol, "USDT") && len(symbol) > len("USDT") {
+		base := strings.TrimSuffix(symbol, "USDT")
+		return base + " / Tether"
 	}
 	return symbol
 }
@@ -365,7 +437,21 @@ type Snapshot struct {
 	BySymbol map[string]Quote // watchlist plus RateSymbols
 	Updated  time.Time
 	Errors   int  // number of instruments that failed this refresh
-	Offline  bool // every live feed failed; quotes are cached or demo values
+	Offline  bool // every live feed failed; quotes come from the disk cache
+
+	// v0.3: actionable diagnostics and data provenance for the inline
+	// diagnostics panel and the Stale badge.
+	Diagnostics []Diagnostic
+	ProxyState  string // e.g. "system: 127.0.0.1:7890", "custom: …", "direct"
+	Cached      bool   // true when the quotes were loaded from the disk cache
+
+	// v0.4: live crypto WebSocket connection state.
+	WSConnected    bool
+	WSReconnecting bool
+
+	// Monotonic per-process publication sequence number used to prevent
+	// out-of-order subscriber delivery and stale UI overwrites.
+	Seq uint64 `json:"-"`
 }
 
 // Quote looks up any symbol held in memory, including converter rates.
@@ -377,11 +463,17 @@ func (s Snapshot) Quote(symbol string) (Quote, bool) {
 // Clone deep-copies a snapshot so a reader never races the fetchers.
 func (s Snapshot) Clone() Snapshot {
 	out := Snapshot{
-		Quotes:   make([]Quote, len(s.Quotes)),
-		BySymbol: make(map[string]Quote, len(s.BySymbol)),
-		Updated:  s.Updated,
-		Errors:   s.Errors,
-		Offline:  s.Offline,
+		Quotes:         make([]Quote, len(s.Quotes)),
+		BySymbol:       make(map[string]Quote, len(s.BySymbol)),
+		Updated:        s.Updated,
+		Errors:         s.Errors,
+		Offline:        s.Offline,
+		Diagnostics:    append([]Diagnostic(nil), s.Diagnostics...),
+		ProxyState:     s.ProxyState,
+		Cached:         s.Cached,
+		WSConnected:    s.WSConnected,
+		WSReconnecting: s.WSReconnecting,
+		Seq:            s.Seq,
 	}
 	copyQuote := func(q Quote) Quote {
 		q.Sparkline = append([]float64(nil), q.Sparkline...)
@@ -399,6 +491,48 @@ func (s Snapshot) Clone() Snapshot {
 	}
 	for k, q := range s.BySymbol {
 		out.BySymbol[k] = copyQuote(q)
+	}
+	return out
+}
+
+// cloneQuoteShallow copies Quote metadata, its 32-sample sparkline and its
+// small History map header while sharing immutable Series.Points backing
+// arrays. Engine never mutates Points elements in place, so high-frequency WS
+// ticks avoid copying tens of thousands of historical Point structs.
+func cloneQuoteShallow(q Quote) Quote {
+	if q.Sparkline != nil {
+		q.Sparkline = append([]float64(nil), q.Sparkline...)
+	}
+	if original := q.History; original != nil {
+		q.History = make(map[string]Series, len(original))
+		for k, series := range original {
+			q.History[k] = series
+		}
+	}
+	return q
+}
+
+// shallowClone isolates outer Snapshot maps/slices and Quote.History map
+// headers while sharing immutable Series.Points slices across unchanged ranges.
+func (s Snapshot) shallowClone() Snapshot {
+	out := Snapshot{
+		Quotes:         make([]Quote, len(s.Quotes)),
+		BySymbol:       make(map[string]Quote, len(s.BySymbol)),
+		Updated:        s.Updated,
+		Errors:         s.Errors,
+		Offline:        s.Offline,
+		Diagnostics:    append([]Diagnostic(nil), s.Diagnostics...),
+		ProxyState:     s.ProxyState,
+		Cached:         s.Cached,
+		WSConnected:    s.WSConnected,
+		WSReconnecting: s.WSReconnecting,
+		Seq:            s.Seq,
+	}
+	for i, q := range s.Quotes {
+		out.Quotes[i] = cloneQuoteShallow(q)
+	}
+	for k, q := range s.BySymbol {
+		out.BySymbol[k] = cloneQuoteShallow(q)
 	}
 	return out
 }

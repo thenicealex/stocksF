@@ -26,8 +26,21 @@ func newHeadless(t *testing.T) (*App, *config.Store, *mui.Tester) {
 // settle runs extra frames where elements disappear and reappear, as
 // notices (OnChange/OnSubmit) are delivered on the following build pass.
 func settle(tt *mui.Tester) {
-	tt.Frame()
-	tt.Frame()
+	for i := 0; i < 4; i++ {
+		tt.Frame()
+	}
+}
+
+// hoverRow moves the Tester pointer over a watchlist row. MyGo's Tester
+// reports row.Hovered() after tt.Move, so the v0.3 hover-only row actions
+// stay reachable in headless tests without an always-visible ⋯ trigger.
+func hoverRow(t *testing.T, tt *mui.Tester, sym string) {
+	t.Helper()
+	r, ok := tt.Find(sym)
+	if !ok {
+		t.Fatalf("row %q missing: %v", sym, tt.Texts())
+	}
+	tt.Move(r.X+r.W/2, r.Y+r.H/2)
 	tt.Frame()
 }
 
@@ -36,12 +49,11 @@ func TestViewRendersAllFourSections(t *testing.T) {
 	settle(tt)
 	for _, want := range []string{
 		"stocksF", "Refresh", "All", "Crypto",
-		"Watchlist", "6 shown", "Pin AAPL",
+		"Watchlist", "6 shown", "Pinned AAPL",
 		"AAPL", "NVDA", "^GSPC", "GC=F", "USDCNY=X", "BTCUSDT",
 		"Apple Inc.", "Bitcoin / Tether",
 		"Detail: AAPL", "1D", "1W", "1M", "Price history",
 		"Converter", "USD", "CNY", "Swap",
-		"30s", "60s", "5m", "Quit",
 	} {
 		if !tt.HasText(want) {
 			t.Errorf("view is missing %q; texts: %v", want, tt.Texts())
@@ -57,7 +69,7 @@ func TestViewRendersAllFourSections(t *testing.T) {
 
 func TestViewCategoryFilter(t *testing.T) {
 	a, _, tt := newHeadless(t)
-	if !tt.HasText("6 shown") || !tt.HasText("Pin AAPL") {
+	if !tt.HasText("6 shown") || !tt.HasText("Pinned AAPL") {
 		t.Fatalf("watchlist did not render: %v", tt.Texts())
 	}
 	if err := tt.Click("Crypto"); err != nil {
@@ -70,19 +82,19 @@ func TestViewCategoryFilter(t *testing.T) {
 	if !tt.HasText("1 shown") {
 		t.Errorf("only crypto rows should remain: %v", tt.Texts())
 	}
-	for _, gone := range []string{"Pin AAPL", "Pin NVDA", "Pin ^GSPC", "GC=F"} {
+	for _, gone := range []string{"NVIDIA Corp.", "S&P 500", "Gold Futures", "USD / CNY"} {
 		if tt.HasText(gone) {
 			t.Errorf("%q should be filtered out: %v", gone, tt.Texts())
 		}
 	}
-	if !tt.HasText("Pin BTCUSDT") || !tt.HasText("Bitcoin / Tether") {
+	if !tt.HasText("BTCUSDT") || !tt.HasText("Bitcoin / Tether") {
 		t.Errorf("crypto row should remain: %v", tt.Texts())
 	}
 	if err := tt.Click("All"); err != nil {
 		t.Fatalf("click All: %v", err)
 	}
 	settle(tt)
-	if a.filter != "" || !tt.HasText("6 shown") || !tt.HasText("Pin AAPL") {
+	if a.filter != "" || !tt.HasText("6 shown") || !tt.HasText("Pinned AAPL") {
 		t.Fatalf("All did not restore the list: %q %v", a.filter, tt.Texts())
 	}
 }
@@ -126,14 +138,17 @@ func TestViewPinAndSwap(t *testing.T) {
 	if got := store.Config().Pinned; got != "AAPL" {
 		t.Fatalf("default pinned = %q", got)
 	}
+	hoverRow(t, tt, "NVDA")
+	settle(tt)
 	if err := tt.Click("Pin NVDA"); err != nil {
 		t.Fatalf("click pin button: %v; texts: %v", err, tt.Texts())
 	}
+	tt.Move(0, 0)
 	settle(tt)
 	if got := store.Config().Pinned; got != "NVDA" {
 		t.Fatalf("pinned = %q", got)
 	}
-	if a.pinned() != "NVDA" || !tt.HasText("Pinned") {
+	if a.pinned() != "NVDA" || !tt.HasText("Pinned NVDA") {
 		t.Errorf("row did not show pinned state: %v", tt.Texts())
 	}
 
@@ -154,12 +169,10 @@ func TestViewPinAndSwap(t *testing.T) {
 }
 
 func TestViewFooterInterval(t *testing.T) {
-	a, store, tt := newHeadless(t)
-	if err := tt.Click("5m"); err != nil {
-		t.Fatalf("click 5m: %v; texts: %v", err, tt.Texts())
-	}
-	settle(tt)
-	if a.refreshIdx != 2 || refreshSeconds(a.refreshIdx) != 300 {
+	a, store, _ := newHeadless(t)
+	a.sw.intervalSeg = indexOfInt(settingsIntervalChoices, 300)
+	a.settingsIntervalChanged()
+	if a.refreshIdx != refreshIndex(300) || refreshSeconds(a.refreshIdx) != 300 {
 		t.Fatalf("refresh index = %d", a.refreshIdx)
 	}
 	if got := store.Config().RefreshSeconds; got != 300 {
@@ -174,7 +187,7 @@ func TestViewEmptyFilterAndNoQuotes(t *testing.T) {
 	emptyTT := mui.NewTester(empty.view, 420, 720)
 	settle(emptyTT)
 	for _, want := range []string{
-		"no quotes yet", "No quotes yet", "rate unavailable",
+		"Waiting…", "No quotes yet", "rate unavailable",
 		"Converter", "Watchlist", "Chart — select a watchlist row",
 	} {
 		if !emptyTT.HasText(want) {
@@ -200,8 +213,11 @@ func TestViewEmptyFilterAndNoQuotes(t *testing.T) {
 	offline.snap.Errors = 3
 	offlineTT := mui.NewTester(offline.view, 420, 720)
 	settle(offlineTT)
-	if !offlineTT.HasText("OFFLINE · SAMPLE") {
-		t.Errorf("offline indicator missing: %v", offlineTT.Texts())
+	if !offlineTT.HasText("Offline ·") {
+		t.Errorf("offline status pill missing: %v", offlineTT.Texts())
+	}
+	if offlineTT.HasText("OFFLINE · SAMPLE") {
+		t.Errorf("inaccurate sample wording leaked: %v", offlineTT.Texts())
 	}
 }
 
@@ -241,9 +257,10 @@ func TestViewSymbolSubmitAndConverterEditing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if a.toText != formatAmount(wantTo) || a.lastEdited != "from" {
+	wantToText := formatConverted(wantTo, a.fromCurrency+"/"+a.toCurrency)
+	if a.toText != wantToText || a.lastEdited != "from" {
 		t.Fatalf("from edit did not derive to: %q want %q, lastEdited %q",
-			a.toText, formatAmount(wantTo), a.lastEdited)
+			a.toText, wantToText, a.lastEdited)
 	}
 
 	// Typing on the to side derives the from side, with no feedback loop.
@@ -260,9 +277,10 @@ func TestViewSymbolSubmitAndConverterEditing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if a.fromText != formatAmount(wantFrom) || a.lastEdited != "to" {
+	wantFromText := formatConverted(wantFrom, a.toCurrency+"/"+a.fromCurrency)
+	if a.fromText != wantFromText || a.lastEdited != "to" {
 		t.Fatalf("to edit did not derive from: %q want %q, lastEdited %q",
-			a.fromText, formatAmount(wantFrom), a.lastEdited)
+			a.fromText, wantFromText, a.lastEdited)
 	}
 }
 

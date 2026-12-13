@@ -2,6 +2,7 @@ package ui
 
 import (
 	"math"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -77,6 +78,38 @@ func TestFormatAmount(t *testing.T) {
 		return v
 	}()) {
 		t.Fatal("formatted amount must be parseable")
+	}
+}
+
+func TestFormatConverted(t *testing.T) {
+	cases := []struct {
+		name string
+		in   float64
+		code string
+		want string
+	}{
+		{"fiat output", 699.236, "CNY", "699.24"},
+		{"fiat pair", 7.1812, "USD/CNY", "7.18"},
+		{"fiat zero", 0, "JPY", "0.00"},
+		{"negative fiat", -3.5, "USD", "-3.50"},
+		{"stablecoin", 1234.5, "USDT", "1234.50"},
+		{"btc target", 0.0012345678, "BTC", "0.001235"},
+		{"btc target pair", 0.0012345678, "USD/BTC", "0.001235"},
+		{"eth target", 0.0123456, "ETH", "0.012346"},
+		{"btc source", 1.5, "BTC/CNY", "1.5000"},
+		{"eth source", 0, "ETH/USD", "0.0000"},
+	}
+	for _, tc := range cases {
+		if got := formatConverted(tc.in, tc.code); got != tc.want {
+			t.Errorf("%s: formatConverted(%v, %q) = %q, want %q",
+				tc.name, tc.in, tc.code, got, tc.want)
+		}
+	}
+	if got := formatConverted(699.236, "CNY"); strings.Contains(got, "699.236") {
+		t.Fatalf("fiat conversion kept noisy precision: %q", got)
+	}
+	if _, err := strconv.ParseFloat(formatConverted(0.0012345678, "BTC"), 64); err != nil {
+		t.Fatalf("crypto conversion is not parseable: %v", err)
 	}
 }
 
@@ -207,5 +240,11 @@ func TestSparkPointsNormalize(t *testing.T) {
 	}
 	if x, y := sparkPoints([]float64{7}); x != nil || y != nil {
 		t.Fatal("single-point sparkline must have no points")
+	}
+}
+
+func TestAssetQuoteURLCryptoFutures(t *testing.T) {
+	if got := assetQuoteURL("BTCUSDT.P"); got != "https://www.tradingview.com/symbols/BTCUSDT.P/" {
+		t.Fatalf("assetQuoteURL(BTCUSDT.P) = %q", got)
 	}
 }

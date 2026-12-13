@@ -1,10 +1,12 @@
 package ui
 
 import (
+	"context"
 	"fmt"
 	"os/exec"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo"
 	mui "github.com/egoist/mygo/ui"
@@ -12,6 +14,15 @@ import (
 	"stocksf/internal/config"
 	"stocksf/internal/market"
 )
+
+const maxPendingAlerts = 16
+
+type pendingAlert struct {
+	id       string
+	title    string
+	subtitle string
+	body     string
+}
 
 // alertRule is a small helper shared by the row badge and the editor.
 func (a *App) alertRule(sym string) (config.Alert, bool) {
@@ -120,48 +131,52 @@ func (a *App) alertEditorView(c *mui.Context, t *mui.Theme) {
 	if a.alertSymbol == "" {
 		return
 	}
+	ds := tokens(t)
 	sym := a.alertSymbol
-	mui.Column(c.Key("alertEditor")).Gap(3).Padding(4).
-		Background(t.Surface).Border(1, t.Border).Radius(5).Children(func() {
-		mui.Row(c.Key("alertEditorRow")).Gap(4).AlignItems(mui.Center).Children(func() {
-			mui.Text(c, "Alert: "+sym).FontSize(9).Bold().NoWrap()
-			mui.Segmented(c.Key("alertDirection"), &a.alertDir, "Above", "Below").FontSize(9)
+	styleGlassCard(mui.Column(c.Key("alertEditor")).Gap(SpaceXS).Padding(SpaceMD), ds, ds.RadiusCard).Children(func() {
+		mui.Row(c.Key("alertEditorRow")).Gap(SpaceXS).AlignItems(mui.Center).Children(func() {
+			mui.Text(c, "Alert: "+sym).FontSize(ds.FontCaption).Bold().NoWrap()
+			mui.Segmented(c.Key("alertDirection"), &a.alertDir, "Above", "Below").
+				Height(ds.HeightSM).FontSize(ds.FontCaption)
 			mui.TextInput(c.Key("alertTarget"), &a.alertTarget).
+				Bind(&a.alertTargetHandle).
 				Placeholder("Target").Label("Alert target price").
-				Width(76).FontSize(10)
+				Width(76).Height(ds.HeightSM).Radius(ds.RadiusSM).Font(FontMono).FontSize(ds.FontBody)
 			if al, ok := a.alertRule(sym); ok {
-				mui.Text(c, alertBadgeText(al)).FontSize(8).TextColor(t.TextMuted).NoWrap()
+				mui.Text(c, alertBadgeText(al)).Font(FontMono).FontSize(ds.FontCaption).TextColor(ds.TextSecondary).NoWrap()
 				mui.Button(c.Key("alertRemove"), "×").
-					Label("Remove alert in editor").FontSize(9).Padding(0, 3).
+					Label("Remove alert in editor").Height(ds.HeightSM).Radius(ds.RadiusSM).FontSize(ds.FontCaption).Padding(0, 5).
 					OnClick(func() { a.removeAlert(sym) })
 			}
 			mui.Spacer(c)
 			mui.Button(c.Key("alertSave"), "Save").
-				Label("Save alert").FontSize(9).Padding(0, 4).OnClick(a.saveAlert)
+				Label("Save alert").Height(ds.HeightSM).Radius(ds.RadiusSM).FontSize(ds.FontCaption).Padding(0, 6).OnClick(a.saveAlert)
 			mui.Button(c.Key("alertCancel"), "Cancel").
-				Label("Cancel alert").FontSize(9).Padding(0, 4).OnClick(a.cancelAlertEditor)
+				Label("Cancel alert").Height(ds.HeightSM).Radius(ds.RadiusSM).FontSize(ds.FontCaption).Padding(0, 6).OnClick(a.cancelAlertEditor)
 		})
 		hint := a.alertHint
 		if hint == "" {
 			hint = "One-shot · fires only on a fresh, non-stale quote"
 		}
-		mui.Text(c, hint).FontSize(8).TextColor(t.TextMuted).SingleLine()
+		mui.Text(c, hint).FontSize(ds.FontCaption).TextColor(ds.TextSecondary).SingleLine()
 	})
 }
 
 // checkAlerts runs on the main thread after every snapshot. Stale,
 // errored and offline quotes are ignored; a triggered rule is disarmed
 // before its notification is dispatched, so it can never fire twice.
+// Alerts that cross before Ready() finishes are queued in pendingAlerts and
+// flushed as soon as the native run loop is ready.
 func (a *App) checkAlerts() {
 	if a.store == nil || a.snap.Offline {
 		return
 	}
-	fired := map[string]bool{}
 	for _, al := range a.store.Config().Alerts {
-		if !al.Armed || fired[al.Symbol] {
+		if !al.Armed {
 			continue
 		}
-		if q, ok := a.snap.Quote(al.Symbol); ok && (q.Stale || q.Err != "") {
+		q, ok := a.snap.Quote(al.Symbol)
+		if !ok || q.Stale || q.Err != "" {
 			continue
 		}
 		crossed, price := market.AlertCrossed(a.snap, al.Symbol, al.Direction, al.Target)
@@ -171,10 +186,7 @@ func (a *App) checkAlerts() {
 		if err := a.store.Update(func(c *config.Config) { c.DisarmAlert(al.Symbol) }); err != nil {
 			continue
 		}
-		fired[al.Symbol] = true
-		if a.ready {
-			a.fireAlert(al, price)
-		}
+		a.fireAlert(al, price)
 	}
 }
 
@@ -185,9 +197,49 @@ func (a *App) fireAlert(al config.Alert, price float64) {
 	}
 	title := al.Symbol + " price alert"
 	subtitle := fmt.Sprintf("%s %s · %s", word, formatPrice(al.Target), sessionLabelForAlert(a.snap, al.Symbol))
-	body := fmt.Sprintf("%s (%s) is now %s", al.Symbol,
-		market.DisplayName(al.Symbol), formatPrice(price))
-	go showAlertNotification("alert/"+al.Symbol, title, subtitle, body)
+	label := al.Symbol
+	if sub := symbolSubtitle(al.Symbol, ""); sub != "" {
+		label = fmt.Sprintf("%s (%s)", al.Symbol, sub)
+	}
+	body := fmt.Sprintf("%s is now %s", label, formatPrice(price))
+	n := pendingAlert{
+		id:       "alert/" + al.Symbol,
+		title:    title,
+		subtitle: subtitle,
+		body:     body,
+	}
+	if a.notifyFn != nil || a.isReady() {
+		a.dispatchNotification(n)
+		return
+	}
+	for i := range a.pendingAlerts {
+		if a.pendingAlerts[i].id == n.id {
+			a.pendingAlerts[i] = n
+			return
+		}
+	}
+	if len(a.pendingAlerts) < maxPendingAlerts {
+		a.pendingAlerts = append(a.pendingAlerts, n)
+	}
+}
+
+func (a *App) flushPendingAlerts() {
+	if len(a.pendingAlerts) == 0 {
+		return
+	}
+	queued := a.pendingAlerts
+	a.pendingAlerts = nil
+	for _, n := range queued {
+		a.dispatchNotification(n)
+	}
+}
+
+func (a *App) dispatchNotification(n pendingAlert) {
+	if a.notifyFn != nil {
+		a.notifyFn(n.id, n.title, n.subtitle, n.body)
+		return
+	}
+	go showAlertNotification(n.id, n.title, n.subtitle, n.body)
 }
 
 func sessionLabelForAlert(s market.Snapshot, sym string) string {
@@ -197,9 +249,15 @@ func sessionLabelForAlert(s market.Snapshot, sym string) string {
 	return "quote"
 }
 
+const (
+	appleScriptNotifyTimeout = 5 * time.Second
+	appleScriptNotifyScript  = "on run argv\ndisplay notification (item 2 of argv) with title (item 1 of argv)\nend run"
+)
+
 // showAlertNotification never runs on the UI thread: Notification.Show
 // can block on macOS's first permission prompt. It falls back to a local
-// osascript banner when native notifications are unavailable or denied.
+// osascript banner (with argv passing and a 5s timeout) when native
+// notifications are unavailable or denied.
 func showAlertNotification(id, title, subtitle, body string) {
 	if mygo.NotificationsSupported() {
 		n := mygo.NewNotification(mygo.NotificationOptions{
@@ -214,15 +272,17 @@ func showAlertNotification(id, title, subtitle, body string) {
 		}
 	}
 	if runtime.GOOS == "darwin" {
-		script := "display notification " + appleScriptString(body) +
-			" with title " + appleScriptString(title)
-		_ = exec.Command("osascript", "-e", script).Run()
+		ctx, cancel := context.WithTimeout(context.Background(), appleScriptNotifyTimeout)
+		defer cancel()
+		_ = exec.CommandContext(ctx, "osascript", "-e", appleScriptNotifyScript, "--", title, body).Run()
 	}
 }
 
-// appleScriptString escapes backslashes and quotes for an AppleScript
-// string literal; Go's %q would emit escapes AppleScript does not accept.
+// appleScriptString escapes backslashes, quotes, and control characters for an
+// AppleScript string literal.
 func appleScriptString(s string) string {
+	s = strings.ReplaceAll(s, "\r", " ")
+	s = strings.ReplaceAll(s, "\n", " ")
 	s = strings.ReplaceAll(s, `\`, `\\`)
 	s = strings.ReplaceAll(s, `"`, `\"`)
 	return `"` + s + `"`

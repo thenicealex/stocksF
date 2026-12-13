@@ -270,21 +270,27 @@ func TestEngineKeepsStaleQuotesOnFailure(t *testing.T) {
 }
 
 func TestEngineOfflineDemoNeverPanics(t *testing.T) {
+	// v0.3: fabricating sine-wave demo quotes on the display path is gone.
+	// With no cache and no live feed, Quotes must be empty so the UI shows
+	// its empty/error state, and every failure is diagnosable.
 	e := New(time.Minute, &http.Client{})
 	e.SetFetcher(alwaysFail{})
 	e.SetSymbols([]string{"AAPL", "BTCUSDT"})
 	e.Refresh(context.Background())
 	s := e.Snapshot()
-	if !s.Offline || len(s.Quotes) != 2 {
-		t.Fatalf("expected offline snapshot with demo quotes: %+v", s)
+	if !s.Offline || len(s.Quotes) != 0 || len(s.BySymbol) != 0 {
+		t.Fatalf("expected an honest empty offline snapshot: %+v", s)
 	}
-	for _, q := range s.Quotes {
-		if !q.Stale || q.Price <= 0 || len(q.Sparkline) == 0 {
-			t.Fatalf("demo quote is unusable: %+v", q)
+	if s.Errors == 0 || len(s.Diagnostics) == 0 {
+		t.Fatalf("failures must be reported: %+v", s)
+	}
+	for _, d := range s.Diagnostics {
+		if d.Symbol == "" || d.Reason == "" || d.At.IsZero() {
+			t.Fatalf("incomplete diagnostic: %+v", d)
 		}
 	}
-	if _, err := Convert(s, 10, "USD", "BTC"); err != nil {
-		t.Fatalf("offline converter must still work: %v", err)
+	if _, err := Convert(s, 10, "USD", "BTC"); err == nil {
+		t.Fatal("converter must not invent rates without real quotes")
 	}
 }
 
@@ -635,7 +641,7 @@ func TestSearchSymbolsParsesAndFallsBackOffline(t *testing.T) {
 		return jsonResponse(body), nil
 	})}
 	got, offline, err := SearchSymbols(context.Background(), client, "btc")
-	if err != nil || offline || len(got) != 2 {
+	if err != nil || offline || len(got) != 3 {
 		t.Fatalf("live search = %+v, offline %v, err %v", got, offline, err)
 	}
 	if got[0].Symbol != "BTCUSDT" || got[0].Category != CategoryCrypto || got[0].Name != "Bitcoin USD" {
@@ -643,6 +649,9 @@ func TestSearchSymbolsParsesAndFallsBackOffline(t *testing.T) {
 	}
 	if got[1].Symbol != "AAPL" || got[1].ExchDisp != "NASDAQ" {
 		t.Fatalf("second hit = %+v", got[1])
+	}
+	if got[2].Symbol != "BTCUSDT.P" || got[2].Category != CategoryCrypto {
+		t.Fatalf("third hit (perpetual) = %+v", got[2])
 	}
 
 	blocked := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
