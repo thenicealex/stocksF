@@ -47,8 +47,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           DMG_FILE="$(ls -t build/darwin-universal/stocksf-*.dmg | head -n 1)"
-          gh release create "$GITHUB_REF_NAME" \
-            "$DMG_FILE" \
-            build/darwin-universal/SHA256SUMS.txt \
-            --title "stocksF $GITHUB_REF_NAME" \
-            --generate-notes
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" \
+              "$DMG_FILE" \
+              build/darwin-universal/SHA256SUMS.txt \
+              --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" \
+              "$DMG_FILE" \
+              build/darwin-universal/SHA256SUMS.txt \
+              --title "stocksF $GITHUB_REF_NAME" \
+              --generate-notes
+          fi
