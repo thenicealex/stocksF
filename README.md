@@ -186,6 +186,10 @@ internal/market/           feeds, snapshots, search, session, FX math
   engine_proxy.go          live proxy transport switching & system proxy refresh
   engine_refresh.go        refresh loop, backoff, concurrent fetch orchestration
   engine_settings.go       smart power, WebSocket toggle, network latency probe
+internal/update/           GitHub Releases checker, SHA-256 verifier & macOS installer
+  semver.go                semantic version parsing & comparison
+  checker.go               proxy-aware GitHub Releases latest lookup
+  installer.go             SHA-256 DMG download, hdiutil/ditto swap & relaunch
 internal/ui/               native tray, flyout, charts, converter, settings
   app.go                   Tray, NewFlyout, lifecycle, main-thread marshalling
   app_actions.go           selection, watchlist, filter, converter & view helpers
@@ -202,6 +206,7 @@ internal/ui/               native tray, flyout, charts, converter, settings
   settings_window.go       standalone Settings window lifecycle & routing
   settings_sections.go     General, Menu Bar, Network, Data settings tabs
   settings_logic.go        settings controls, hotkey recorder, network test, backup
+  settings_update.go       in-app update check, download progress, atomic install
   settings_widgets.go      settings sidebar, cards, rows & reusable controls
   search.go                debounced lookup + dropdown
   alerts.go                inline editor, one-shot evaluation, notifications

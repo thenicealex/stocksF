@@ -17,6 +17,7 @@ import (
 
 	"stocksf/internal/config"
 	"stocksf/internal/market"
+	"stocksf/internal/update"
 )
 
 const (
@@ -165,11 +166,16 @@ type App struct {
 	trayState
 
 	// Standalone Settings window state & injectable hooks.
-	sw           settingsWindow
-	exportPathFn func() (string, error)
-	importPathFn func() (string, error)
-	newTrayFn    func(mygo.TrayOptions) (*mygo.Tray, error)
-	probeFn      func(context.Context) market.NetworkProbeResult
+	sw              settingsWindow
+	appVersion      string
+	appBundleID     string
+	exportPathFn    func() (string, error)
+	importPathFn    func() (string, error)
+	newTrayFn       func(mygo.TrayOptions) (*mygo.Tray, error)
+	probeFn         func(context.Context) market.NetworkProbeResult
+	updateCheckFn   func(context.Context, string) (update.CheckResult, error)
+	updateInstallFn func(context.Context, update.Release, func(update.Progress)) (update.InstallOutcome, error)
+	quitFn          func()
 
 	// Latest-wins mailbox for OnQuotes so bursts of snapshots never pile up
 	// redundant work on the UI run loop or apply out of sequence.
@@ -236,6 +242,17 @@ func New(store *config.Store, engine *market.Engine) *App {
 	}
 	a.recompute()
 	return a
+}
+
+// SetAppMeta configures the running application's version and bundle ID
+// (sourced from mygo.json) for the in-app Software Update flow.
+func (a *App) SetAppMeta(version, bundleID string) {
+	if version != "" {
+		a.appVersion = version
+	}
+	if bundleID != "" {
+		a.appBundleID = bundleID
+	}
 }
 
 func (a *App) isReady() bool { return a.ready.Load() }

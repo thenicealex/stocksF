@@ -36,6 +36,29 @@ func (a *App) generalSection(c *mui.Context, ds DesignTokens) {
 			settingsSwitch(c, "sw:power", "Smart Power switch", &a.smartPower, a.smartPowerChanged)
 		})
 	})
+	settingsCard(c, ds, "update", func() {
+		settingRow(c, ds, "softwareUpdate", "Software Update", "Version "+a.displayVersion(), func() {
+			btn := iconActionButton(c, ds, "updateAction", a.updateActionIcon(),
+				a.updateActionLabel(), "Software update action",
+				"Check GitHub Releases and install updates", a.triggerUpdateAction)
+			if a.updateBusy() {
+				btn.Disabled(true)
+			}
+		})
+		if a.sw.updateText != "" {
+			settingsDivider(c, ds, "update1")
+			ink := ds.TextSecondary
+			if a.sw.updateFailed {
+				ink = ds.Negative
+			} else if a.sw.updateState == updAvailable {
+				ink = ds.Accent
+			}
+			mui.Row(c.Key("updateStatus")).Padding(9, 14).Children(func() {
+				mui.Text(c, a.sw.updateText).Font(FontMono).FontSize(10.5).TextColor(ink).
+					SingleLine().Ellipsis("…")
+			})
+		}
+	})
 }
 
 // hotkeyRecorder is the interactive Global Hotkey Recorder: a capsule showing

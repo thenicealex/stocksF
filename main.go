@@ -4,6 +4,8 @@ package main
 
 import (
 	"context"
+	_ "embed"
+	"encoding/json"
 	"log"
 	"time"
 
@@ -13,6 +15,20 @@ import (
 	"stocksf/internal/market"
 	appui "stocksf/internal/ui"
 )
+
+//go:embed mygo.json
+var mygoManifestJSON []byte
+
+func loadAppMeta() (version, identifier string) {
+	var m struct {
+		Version    string `json:"version"`
+		Identifier string `json:"identifier"`
+	}
+	if err := json.Unmarshal(mygoManifestJSON, &m); err != nil {
+		return "dev", ""
+	}
+	return m.Version, m.Identifier
+}
 
 func main() {
 	store, err := config.Open()
@@ -35,6 +51,8 @@ func main() {
 	engine.SetWSEnabled(cfg.WSEnabledOrDefault())
 
 	app := appui.New(store, engine)
+	ver, bundleID := loadAppMeta()
+	app.SetAppMeta(ver, bundleID)
 	engine.Subscribe(app.OnQuotes)
 
 	mygo.App.SetName("stocksF")

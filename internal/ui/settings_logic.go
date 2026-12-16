@@ -508,6 +508,7 @@ var settingEntries = []settingEntry{
 	{secGeneral, "Global Hotkey", "shortcut keyboard toggle flyout record"},
 	{secGeneral, "Refresh Interval", "polling cadence rest seconds"},
 	{secGeneral, "Smart Power", "power saving battery sleep wake closed market"},
+	{secGeneral, "Software Update", "version upgrade check download install release"},
 	{secMenuBar, "Menu Bar Preview", "ticker live strip"},
 	{secMenuBar, "Tray Format", "standard compact price only display"},
 	{secMenuBar, "Rotate Pinned Tickers", "rotation cycle interval"},

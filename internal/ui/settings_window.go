@@ -5,6 +5,8 @@ import (
 
 	"github.com/egoist/mygo"
 	mui "github.com/egoist/mygo/ui"
+
+	"stocksf/internal/update"
 )
 
 const (
@@ -41,6 +43,12 @@ type settingsWindow struct {
 	probeText   string
 	probeFailed bool
 	cacheNote   string
+
+	updateState    int
+	updateRelease  *update.Release
+	updateProgress int
+	updateText     string
+	updateFailed   bool
 }
 
 // OpenSettings opens the single Settings window, or unhides and focuses it.
