@@ -30,6 +30,14 @@ func ParseVersion(raw string) (SemVer, bool) {
 	if i := strings.IndexByte(s, '-'); i >= 0 {
 		pre = s[i+1:]
 		s = s[:i]
+		if pre == "" {
+			return SemVer{}, false
+		}
+		for _, id := range strings.Split(pre, ".") {
+			if id == "" {
+				return SemVer{}, false
+			}
+		}
 	}
 	parts := strings.Split(s, ".")
 	if len(parts) < 2 || len(parts) > 3 {
@@ -73,8 +81,59 @@ func Compare(a, b SemVer) int {
 	case b.Pre == "":
 		return -1
 	default:
-		return strings.Compare(a.Pre, b.Pre)
+		return comparePrerelease(a.Pre, b.Pre)
 	}
+}
+
+// comparePrerelease compares two non-empty SemVer 2.0.0 pre-release strings
+// according to SemVer 2.0.0 §11.4.
+func comparePrerelease(a, b string) int {
+	aParts := strings.Split(a, ".")
+	bParts := strings.Split(b, ".")
+	for i := 0; i < len(aParts) && i < len(bParts); i++ {
+		if aParts[i] == bParts[i] {
+			continue
+		}
+		aNum := isASCIIUint(aParts[i])
+		bNum := isASCIIUint(bParts[i])
+		switch {
+		case aNum && bNum:
+			if c := cmpDecimalString(aParts[i], bParts[i]); c != 0 {
+				return c
+			}
+		case aNum:
+			return -1
+		case bNum:
+			return 1
+		default:
+			return strings.Compare(aParts[i], bParts[i])
+		}
+	}
+	if len(aParts) != len(bParts) {
+		return cmpInt(len(aParts), len(bParts))
+	}
+	return 0
+}
+
+func isASCIIUint(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func cmpDecimalString(a, b string) int {
+	a = strings.TrimLeft(a, "0")
+	b = strings.TrimLeft(b, "0")
+	if len(a) != len(b) {
+		return cmpInt(len(a), len(b))
+	}
+	return strings.Compare(a, b)
 }
 
 func cmpInt(a, b int) int {

@@ -73,16 +73,14 @@ func DownloadAndVerify(ctx context.Context, rel Release, opts DownloadOptions) (
 		return "", fmt.Errorf("create update cache dir: %w", err)
 	}
 
-	client := opts.Client
-	if client == nil {
-		client = http.DefaultClient
-	}
+	dlClient := cloneClientWithRedirectPolicy(opts.Client, opts.AllowInsecure)
+	dlClient.Timeout = 0
 
 	dlCtx, cancel := context.WithTimeout(ctx, downloadTimeout)
 	defer cancel()
 
 	// 1. Fetch expected SHA-256 checksum first.
-	expectedHash, err := fetchExpectedSHA256(dlCtx, client, rel.ChecksumsURL, dmgName)
+	expectedHash, err := fetchExpectedSHA256(dlCtx, dlClient, rel.ChecksumsURL, dmgName)
 	if err != nil {
 		return "", err
 	}
@@ -113,7 +111,7 @@ func DownloadAndVerify(ctx context.Context, rel Release, opts DownloadOptions) (
 		return "", err
 	}
 	req.Header.Set("User-Agent", "stocksF-updater")
-	resp, err := client.Do(req)
+	resp, err := dlClient.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("download dmg: %w", err)
 	}
@@ -221,13 +219,14 @@ func ParseSHA256Sums(data []byte, targetName string) (string, error) {
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		fields := strings.Fields(line)
-		if len(fields) < 2 {
+		sep := strings.IndexAny(line, " \t")
+		if sep <= 0 {
 			continue
 		}
-		sum := strings.ToLower(fields[0])
-		file := strings.TrimPrefix(fields[1], "*")
-		if filepath.Base(file) != target {
+		sum := strings.ToLower(line[:sep])
+		rest := strings.TrimLeft(line[sep:], " \t")
+		file := strings.TrimPrefix(rest, "*")
+		if file == "" || filepath.Base(file) != target {
 			continue
 		}
 		if len(sum) != 64 {
@@ -263,6 +262,27 @@ func validAssetURL(raw string, allowInsecure bool) bool {
 		return true
 	}
 	return allowInsecure && u.Scheme == "http"
+}
+
+func cloneClientWithRedirectPolicy(base *http.Client, allowInsecure bool) *http.Client {
+	if base == nil {
+		base = http.DefaultClient
+	}
+	cloned := *base
+	prevCheck := base.CheckRedirect
+	cloned.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if !validAssetURL(req.URL.String(), allowInsecure) {
+			return fmt.Errorf("refusing redirect to non-HTTPS URL %q", req.URL.Redacted())
+		}
+		if prevCheck != nil {
+			return prevCheck(req, via)
+		}
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		return nil
+	}
+	return &cloned
 }
 
 func reportProgress(fn func(Progress), p Progress) {
@@ -437,27 +457,29 @@ func InstallFromDMG(ctx context.Context, dmgPath string, opts InstallOptions) (I
 
 	reportProgress(opts.OnProgress, Progress{Phase: "installing", Percent: 100})
 	parentDir := filepath.Dir(appPath)
-	stagedApp := filepath.Join(parentDir, fmt.Sprintf(".stocksF.app.new.%d", pid))
-	backupApp := filepath.Join(parentDir, fmt.Sprintf(".stocksF.app.old.%d", pid))
-	_ = os.RemoveAll(stagedApp)
-	_ = os.RemoveAll(backupApp)
+	stageDir, err := os.MkdirTemp(parentDir, ".stocksF-update-*")
+	if err != nil {
+		return InstallOutcome{}, fmt.Errorf("create staging dir: %w", err)
+	}
+	defer func() {
+		_ = os.RemoveAll(stageDir)
+	}()
+
+	stagedApp := filepath.Join(stageDir, "new.app")
+	backupApp := filepath.Join(stageDir, "old.app")
 
 	if err := copyBundleFn(ctx, srcApp, stagedApp); err != nil {
-		_ = os.RemoveAll(stagedApp)
 		return InstallOutcome{}, fmt.Errorf("stage new app bundle: %w", err)
 	}
 
 	// Atomic swap with rollback on failure.
 	if err := os.Rename(appPath, backupApp); err != nil {
-		_ = os.RemoveAll(stagedApp)
 		return InstallOutcome{}, fmt.Errorf("backup existing app bundle: %w", err)
 	}
 	if err := os.Rename(stagedApp, appPath); err != nil {
 		_ = os.Rename(backupApp, appPath)
-		_ = os.RemoveAll(stagedApp)
 		return InstallOutcome{}, fmt.Errorf("activate new app bundle: %w", err)
 	}
-	_ = os.RemoveAll(backupApp)
 
 	reportProgress(opts.OnProgress, Progress{Phase: "restarting", Percent: 100})
 	if err := reopenFn(appPath, pid); err != nil {
@@ -518,7 +540,14 @@ func defaultCopyBundle(ctx context.Context, srcApp, dstApp string) error {
 }
 
 func defaultOpenDMG(dmgPath string) error {
-	return exec.Command("open", dmgPath).Start()
+	out, err := exec.Command("open", dmgPath).CombinedOutput()
+	if err != nil {
+		if msg := strings.TrimSpace(string(out)); msg != "" {
+			return fmt.Errorf("%w: %s", err, msg)
+		}
+		return err
+	}
+	return nil
 }
 
 // defaultSpawnReopen launches a detached process that waits for the current

@@ -11,7 +11,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestSemVerParseAndCompare(t *testing.T) {
@@ -331,5 +333,373 @@ func TestInstallFromDMGFallsBackToOpeningDMGOutsideBundle(t *testing.T) {
 	}
 	if outcome.Mode != InstallOpenedDMG || opened != "/tmp/stocksf-0.6.0.dmg" {
 		t.Fatalf("unexpected fallback outcome=%+v opened=%q", outcome, opened)
+	}
+}
+
+func TestSemVerRejectsEmptyPrerelease(t *testing.T) {
+	invalid := []string{
+		"0.6.0-",
+		"0.6.0-+build.1",
+		"0.6.0-rc..1",
+		"0.6.0-.rc",
+		"0.6.0-rc.",
+	}
+	for _, raw := range invalid {
+		if v, ok := ParseVersion(raw); ok {
+			t.Errorf("ParseVersion(%q) = (%+v, true); want false", raw, v)
+		}
+	}
+}
+
+func TestSemVerPrereleaseComparison(t *testing.T) {
+	// SemVer 2.0.0 §11.4 precedence chain.
+	ordered := []string{
+		"1.0.0-alpha",
+		"1.0.0-alpha.1",
+		"1.0.0-alpha.beta",
+		"1.0.0-beta",
+		"1.0.0-beta.2",
+		"1.0.0-beta.11",
+		"1.0.0-rc.1",
+		"1.0.0-rc.2",
+		"1.0.0-rc.10",
+		"1.0.0",
+	}
+	for i := 0; i < len(ordered); i++ {
+		vi, ok := ParseVersion(ordered[i])
+		if !ok {
+			t.Fatalf("ParseVersion(%q) failed", ordered[i])
+		}
+		if got := Compare(vi, vi); got != 0 {
+			t.Errorf("Compare(%q, %q) = %d; want 0", ordered[i], ordered[i], got)
+		}
+		for j := i + 1; j < len(ordered); j++ {
+			vj, ok := ParseVersion(ordered[j])
+			if !ok {
+				t.Fatalf("ParseVersion(%q) failed", ordered[j])
+			}
+			if got := Compare(vi, vj); got != -1 {
+				t.Errorf("Compare(%q, %q) = %d; want -1", ordered[i], ordered[j], got)
+			}
+			if got := Compare(vj, vi); got != 1 {
+				t.Errorf("Compare(%q, %q) = %d; want 1", ordered[j], ordered[i], got)
+			}
+			if !IsNewer(ordered[j], ordered[i]) {
+				t.Errorf("IsNewer(%q, %q) = false; want true", ordered[j], ordered[i])
+			}
+			if IsNewer(ordered[i], ordered[j]) {
+				t.Errorf("IsNewer(%q, %q) = true; want false", ordered[i], ordered[j])
+			}
+		}
+	}
+}
+
+func TestDownloadAndVerifyIgnoresShortClientTimeout(t *testing.T) {
+	payload := []byte("slow-dmg-download-payload-bytes")
+	sum := sha256.Sum256(payload)
+	sumHex := hex.EncodeToString(sum[:])
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/SHA256SUMS.txt":
+			_, _ = w.Write([]byte(sumHex + "  stocksf-0.6.0.dmg\n"))
+		case "/stocksf-0.6.0.dmg":
+			time.Sleep(150 * time.Millisecond)
+			_, _ = w.Write(payload)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	client := &http.Client{
+		Transport: srv.Client().Transport,
+		Timeout:   50 * time.Millisecond,
+	}
+	rel := Release{
+		Version:      "0.6.0",
+		DMGName:      "stocksf-0.6.0.dmg",
+		DMGURL:       srv.URL + "/stocksf-0.6.0.dmg",
+		DMGSize:      int64(len(payload)),
+		ChecksumsURL: srv.URL + "/SHA256SUMS.txt",
+	}
+
+	dmgPath, err := DownloadAndVerify(context.Background(), rel, DownloadOptions{
+		Client:        client,
+		CacheDir:      t.TempDir(),
+		AllowInsecure: true,
+	})
+	if err != nil {
+		t.Fatalf("DownloadAndVerify should ignore short client.Timeout, got error: %v", err)
+	}
+	got, err := os.ReadFile(dmgPath)
+	if err != nil || string(got) != string(payload) {
+		t.Fatalf("downloaded payload mismatch: got=%q err=%v", string(got), err)
+	}
+	if client.Timeout != 50*time.Millisecond {
+		t.Fatalf("caller client.Timeout was mutated: got %v, want 50ms", client.Timeout)
+	}
+}
+
+func TestDownloadAndVerifyRejectsHTTPStoHTTPRedirect(t *testing.T) {
+	payload := []byte("dmg-bytes")
+	sum := sha256.Sum256(payload)
+	sumHex := hex.EncodeToString(sum[:])
+
+	var httpHits atomic.Int32
+	httpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		httpHits.Add(1)
+		_, _ = w.Write(payload)
+	}))
+	defer httpSrv.Close()
+
+	t.Run("checksums_redirect", func(t *testing.T) {
+		httpHits.Store(0)
+		httpsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, httpSrv.URL+r.URL.Path, http.StatusFound)
+		}))
+		defer httpsSrv.Close()
+
+		rel := Release{
+			Version:      "0.6.0",
+			DMGName:      "stocksf-0.6.0.dmg",
+			DMGURL:       httpsSrv.URL + "/stocksf-0.6.0.dmg",
+			ChecksumsURL: httpsSrv.URL + "/SHA256SUMS.txt",
+		}
+		_, err := DownloadAndVerify(context.Background(), rel, DownloadOptions{
+			Client:   httpsSrv.Client(),
+			CacheDir: t.TempDir(),
+		})
+		if err == nil || !strings.Contains(err.Error(), "refusing redirect to non-HTTPS URL") {
+			t.Fatalf("expected non-HTTPS redirect error, got %v", err)
+		}
+		if httpHits.Load() != 0 {
+			t.Fatalf("HTTP target should not have been contacted, got %d hits", httpHits.Load())
+		}
+	})
+
+	t.Run("dmg_redirect", func(t *testing.T) {
+		httpHits.Store(0)
+		httpsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/SHA256SUMS.txt":
+				_, _ = w.Write([]byte(sumHex + "  stocksf-0.6.0.dmg\n"))
+			case "/stocksf-0.6.0.dmg":
+				http.Redirect(w, r, httpSrv.URL+"/stocksf-0.6.0.dmg", http.StatusFound)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer httpsSrv.Close()
+
+		rel := Release{
+			Version:      "0.6.0",
+			DMGName:      "stocksf-0.6.0.dmg",
+			DMGURL:       httpsSrv.URL + "/stocksf-0.6.0.dmg",
+			ChecksumsURL: httpsSrv.URL + "/SHA256SUMS.txt",
+		}
+		_, err := DownloadAndVerify(context.Background(), rel, DownloadOptions{
+			Client:   httpsSrv.Client(),
+			CacheDir: t.TempDir(),
+		})
+		if err == nil || !strings.Contains(err.Error(), "refusing redirect to non-HTTPS URL") {
+			t.Fatalf("expected non-HTTPS redirect error, got %v", err)
+		}
+		if httpHits.Load() != 0 {
+			t.Fatalf("HTTP target should not have been contacted, got %d hits", httpHits.Load())
+		}
+	})
+}
+
+func TestCheckerRejectsHTTPStoHTTPRedirectAndPreservesCustomCheckRedirect(t *testing.T) {
+	var httpHits atomic.Int32
+	httpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		httpHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer httpSrv.Close()
+
+	httpsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/repos/thenicealex/stocksF/releases/latest" {
+			http.Redirect(w, r, httpSrv.URL+"/downgraded", http.StatusFound)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer httpsSrv.Close()
+
+	chk := &Checker{
+		Client:  httpsSrv.Client(),
+		APIBase: httpsSrv.URL,
+	}
+	_, err := chk.Check(context.Background(), "0.5.0")
+	if err == nil || !strings.Contains(err.Error(), "refusing redirect to non-HTTPS URL") {
+		t.Fatalf("expected non-HTTPS redirect error, got %v", err)
+	}
+	if httpHits.Load() != 0 {
+		t.Fatalf("HTTP target should not have been contacted, got %d hits", httpHits.Load())
+	}
+
+	// Verify caller's existing CheckRedirect is preserved on HTTPS -> HTTPS redirects.
+	sentinel := errors.New("custom-redirect-denied")
+	httpsSelf := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/other", http.StatusFound)
+	}))
+	defer httpsSelf.Close()
+
+	client := httpsSelf.Client()
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		return sentinel
+	}
+	chkCustom := &Checker{
+		Client:  client,
+		APIBase: httpsSelf.URL,
+	}
+	_, err = chkCustom.Check(context.Background(), "0.5.0")
+	if !errors.Is(err, sentinel) {
+		t.Fatalf("expected custom CheckRedirect sentinel error, got %v", err)
+	}
+}
+
+func TestInstallFromDMGUsesPrivateRandomizedStagingDir(t *testing.T) {
+	appsDir := t.TempDir()
+	currentApp := filepath.Join(appsDir, "stocksF.app")
+	execPath := filepath.Join(currentApp, "Contents", "MacOS", "stocksF")
+	if err := os.MkdirAll(filepath.Dir(execPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(execPath, []byte("old-binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	var observedStageDir string
+	var observedStagePerm os.FileMode
+	_, err := InstallFromDMG(context.Background(), "/tmp/fake.dmg", InstallOptions{
+		ExpectedBundleID: DefaultBundleID,
+		ExecutablePath:   execPath,
+		CurrentPID:       4242,
+		AttachDMG: func(ctx context.Context, dmgPath, mountPoint string) error {
+			srcExec := filepath.Join(mountPoint, "stocksF.app", "Contents", "MacOS", "stocksF")
+			if err := os.MkdirAll(filepath.Dir(srcExec), 0o755); err != nil {
+				return err
+			}
+			return os.WriteFile(srcExec, []byte("new-binary"), 0o755)
+		},
+		DetachDMG: func(mountPoint string) error {
+			return os.RemoveAll(filepath.Join(mountPoint, "stocksF.app"))
+		},
+		ReadBundle: func(ctx context.Context, appPath string) (string, error) {
+			return DefaultBundleID, nil
+		},
+		CopyBundle: func(ctx context.Context, srcApp, dstApp string) error {
+			observedStageDir = filepath.Dir(dstApp)
+			if filepath.Base(dstApp) != "new.app" {
+				t.Errorf("expected staged bundle basename new.app, got %q", filepath.Base(dstApp))
+			}
+			if filepath.Dir(observedStageDir) != appsDir {
+				t.Errorf("expected staging dir inside %q, got %q", appsDir, observedStageDir)
+			}
+			if !strings.HasPrefix(filepath.Base(observedStageDir), ".stocksF-update-") {
+				t.Errorf("expected randomized .stocksF-update-* staging dir, got %q", filepath.Base(observedStageDir))
+			}
+			if fi, serr := os.Stat(observedStageDir); serr == nil {
+				observedStagePerm = fi.Mode().Perm()
+			}
+			dstExec := filepath.Join(dstApp, "Contents", "MacOS", "stocksF")
+			if err := os.MkdirAll(filepath.Dir(dstExec), 0o755); err != nil {
+				return err
+			}
+			return os.WriteFile(dstExec, []byte("new-binary"), 0o755)
+		},
+		SpawnReopen: func(appPath string, waitPID int) error { return nil },
+	})
+	if err != nil {
+		t.Fatalf("InstallFromDMG failed: %v", err)
+	}
+	if observedStagePerm != 0o700 {
+		t.Fatalf("expected staging dir mode 0700, got %04o", observedStagePerm)
+	}
+	if _, err := os.Stat(observedStageDir); !os.IsNotExist(err) {
+		t.Fatalf("expected staging dir %q to be cleaned up, stat err=%v", observedStageDir, err)
+	}
+
+	// Verify rollback preserves currentApp and cleans up staging dir on activation failure.
+	_, err = InstallFromDMG(context.Background(), "/tmp/fake.dmg", InstallOptions{
+		ExpectedBundleID: DefaultBundleID,
+		ExecutablePath:   execPath,
+		AttachDMG: func(ctx context.Context, dmgPath, mountPoint string) error {
+			return os.MkdirAll(filepath.Join(mountPoint, "stocksF.app"), 0o755)
+		},
+		DetachDMG: func(mountPoint string) error {
+			return os.RemoveAll(filepath.Join(mountPoint, "stocksF.app"))
+		},
+		ReadBundle: func(ctx context.Context, appPath string) (string, error) {
+			return DefaultBundleID, nil
+		},
+		CopyBundle: func(ctx context.Context, srcApp, dstApp string) error {
+			// Deliberately do not create dstApp so os.Rename(stagedApp, appPath) fails.
+			return nil
+		},
+		SpawnReopen: func(appPath string, waitPID int) error { return nil },
+	})
+	if err == nil || !strings.Contains(err.Error(), "activate new app bundle") {
+		t.Fatalf("expected activation error, got %v", err)
+	}
+	got, rerr := os.ReadFile(execPath)
+	if rerr != nil || string(got) != "new-binary" {
+		t.Fatalf("expected rolled-back app intact, got %q err=%v", string(got), rerr)
+	}
+	entries, _ := os.ReadDir(appsDir)
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".stocksF-update-") {
+			t.Fatalf("leftover staging dir %q after rollback", e.Name())
+		}
+	}
+}
+
+func TestParseSHA256SumsHandlesSpacesInFilename(t *testing.T) {
+	validHex := strings.Repeat("a1", 32)
+	otherHex := strings.Repeat("b2", 32)
+
+	cases := []struct {
+		name   string
+		data   string
+		target string
+		want   string
+	}{
+		{
+			name:   "two spaces with space in filename",
+			data:   "# comment\n" + otherHex + "  other.dmg\n" + validHex + "  stocksF 0.6.0.dmg\n",
+			target: "stocksF 0.6.0.dmg",
+			want:   validHex,
+		},
+		{
+			name:   "binary asterisk marker with space in filename",
+			data:   validHex + " *stocksF 0.6.0.dmg\n",
+			target: "stocksF 0.6.0.dmg",
+			want:   validHex,
+		},
+		{
+			name:   "directory prefix and tab separator",
+			data:   strings.ToUpper(validHex) + "\tdist/stocksF 0.6.0.dmg\n",
+			target: "stocksF 0.6.0.dmg",
+			want:   validHex,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := ParseSHA256Sums([]byte(tc.data), tc.target)
+			if err != nil {
+				t.Fatalf("ParseSHA256Sums failed: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+
+	if _, err := ParseSHA256Sums([]byte("deadbeef  stocksF 0.6.0.dmg\n"), "stocksF 0.6.0.dmg"); err == nil || !strings.Contains(err.Error(), "malformed SHA-256") {
+		t.Fatalf("expected malformed SHA-256 error, got %v", err)
 	}
 }

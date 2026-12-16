@@ -90,10 +90,7 @@ func (c *Checker) Check(ctx context.Context, currentVersion string) (CheckResult
 	}
 	req.Header.Set("User-Agent", "stocksF/"+uaVer)
 
-	client := c.Client
-	if client == nil {
-		client = http.DefaultClient
-	}
+	client := cloneClientWithRedirectPolicy(c.Client, c.AllowInsecure)
 	resp, err := client.Do(req)
 	if err != nil {
 		return res, err
