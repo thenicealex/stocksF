@@ -607,3 +607,86 @@ func cropHorizontalRGBA(img *image.RGBA, padPx int) *image.RGBA {
 	}
 	return out
 }
+
+// formatTrayTitle keeps a fixed character count so monospaced ticks never
+// jitter the menu bar horizontally.
+func formatTrayTitle(q market.Quote) string { return formatTrayTitleFlash(q, 0) }
+
+// formatTrayTitleFlash replaces the first separator with a one-rune
+// ▲/▼ marker on a price move, or ~ for a stale/offline-sample quote, so
+// the rune count never changes and a sample price is never mistaken for a
+// live tick.
+func formatTrayTitleFlash(q market.Quote, dir int) string {
+	sep := " "
+	switch {
+	case dir > 0:
+		sep = "▲"
+	case dir < 0:
+		sep = "▼"
+	case q.Stale:
+		sep = "~"
+	}
+	return pad(q.Symbol, traySymbolWidth) + sep +
+		pad(formatPrice(q.Price), trayPriceWidth) + " " +
+		pad(formatPct(q.ChangePct), trayPctWidth)
+}
+
+// formatTrayPlaceholder is the same width as a real tick, for the moments
+// before the pinned quote arrives.
+func formatTrayPlaceholder(sym string) string {
+	return pad(sym, traySymbolWidth) + " " +
+		pad("—", trayPriceWidth) + " " + pad("—", trayPctWidth)
+}
+
+// formatTrayTitleMode formats the menu bar ticker according to the user's
+// chosen display format: Standard ("ANT 116.20 -1.92%"), Compact ("ANT 116.20"),
+// or Price Only ("116.20").
+func formatTrayTitleMode(q market.Quote, dir int, mode string) string {
+	sep := " "
+	prefix := ""
+	switch {
+	case dir > 0:
+		sep, prefix = "▲", "▲"
+	case dir < 0:
+		sep, prefix = "▼", "▼"
+	case q.Stale:
+		sep, prefix = "~", "~"
+	}
+	switch mode {
+	case config.TrayCompact:
+		return q.Symbol + sep + formatPrice(q.Price)
+	case config.TrayPriceOnly:
+		return prefix + formatPrice(q.Price)
+	default:
+		return formatTrayTitleFlash(q, dir)
+	}
+}
+
+func formatTrayPlaceholderMode(sym, mode string) string {
+	switch mode {
+	case config.TrayCompact:
+		return sym + " —"
+	case config.TrayPriceOnly:
+		return "—"
+	default:
+		return formatTrayPlaceholder(sym)
+	}
+}
+
+func trayTitleWidth() int { return traySymbolWidth + 1 + trayPriceWidth + 1 + trayPctWidth }
+
+func pad(s string, n int) string {
+	r := []rune(s)
+	if len(r) >= n {
+		return string(r[:n])
+	}
+	return s + repeat(" ", n-len(r))
+}
+
+func repeat(s string, n int) string {
+	out := ""
+	for i := 0; i < n; i++ {
+		out += s
+	}
+	return out
+}
