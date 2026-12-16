@@ -1,7 +1,7 @@
 {
   "name": "stocksF",
   "identifier": "com.thenicealex.stocksf",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "out": "build",
   "resourcesExclude": [
     "icon-source.png",
