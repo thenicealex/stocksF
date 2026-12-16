@@ -450,57 +450,6 @@ func (e *Engine) SetSymbols(symbols []string) {
 	}
 }
 
-// sameFuturesWSSymbolSet reports whether two symbol lists contain the exact
-// same set of USDT-margined perpetual futures symbols (ignoring order).
-func sameFuturesWSSymbolSet(a, b []string) bool {
-	setA := make(map[string]struct{})
-	for _, s := range a {
-		if IsCryptoFutures(s) {
-			setA[s] = struct{}{}
-		}
-	}
-	seenB := make(map[string]struct{}, len(setA))
-	for _, s := range b {
-		if !IsCryptoFutures(s) {
-			continue
-		}
-		if _, ok := seenB[s]; ok {
-			continue
-		}
-		seenB[s] = struct{}{}
-		if _, ok := setA[s]; !ok {
-			return false
-		}
-	}
-	return len(seenB) == len(setA)
-}
-
-// sameWSSymbolSet reports whether two symbol lists contain the exact same set
-// of streamable crypto symbols (ignoring order), so pure watchlist reorders
-// do not tear down and reconnect the live WebSocket stream.
-func sameWSSymbolSet(a, b []string) bool {
-	setA := make(map[string]struct{})
-	for _, s := range a {
-		if isStreamableCrypto(s) {
-			setA[s] = struct{}{}
-		}
-	}
-	seenB := make(map[string]struct{}, len(setA))
-	for _, s := range b {
-		if !isStreamableCrypto(s) {
-			continue
-		}
-		if _, ok := seenB[s]; ok {
-			continue
-		}
-		seenB[s] = struct{}{}
-		if _, ok := setA[s]; !ok {
-			return false
-		}
-	}
-	return len(seenB) == len(setA)
-}
-
 const foregroundRefreshInterval = 5 * time.Second
 
 // SetInterval changes the auto-refresh cadence and immediately wakes the
