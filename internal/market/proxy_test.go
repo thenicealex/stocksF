@@ -41,7 +41,7 @@ const capturedSCUtil = `<dictionary> {
 
 func clearProxyEnv(t *testing.T) {
 	t.Helper()
-	for _, key := range envProxyNames {
+	for _, key := range append(append([]string(nil), envProxyNames...), "NO_PROXY", "no_proxy") {
 		t.Setenv(key, "")
 	}
 }
@@ -146,6 +146,42 @@ func TestProxyExceptionMatching(t *testing.T) {
 	if _, ok := parseCIDRException("999.1.1.1/8"); ok {
 		t.Fatal("invalid CIDR must be rejected")
 	}
+	if _, ok := parseCIDRException("fe80::/10"); !ok {
+		t.Fatal("IPv6 CIDR fe80::/10 must parse")
+	}
+	if _, ok := parseCIDRException("fc00::/7"); !ok {
+		t.Fatal("IPv6 CIDR fc00::/7 must parse")
+	}
+	if _, ok := parseCIDRException("fe80::/129"); ok {
+		t.Fatal("invalid IPv6 CIDR fe80::/129 must be rejected")
+	}
+
+	v6Exceptions := []string{"fe80::/10", "fc00::/7"}
+	if !proxyException("fe80::1", v6Exceptions, false) {
+		t.Fatal("fe80::1 must match fe80::/10")
+	}
+	if !proxyException("fe80::1%en0", v6Exceptions, false) {
+		t.Fatal("IPv6 link-local address with zone must match fe80::/10")
+	}
+	if !proxyException("[fd12:3456::1]", v6Exceptions, false) {
+		t.Fatal("fd12:3456::1 must match fc00::/7")
+	}
+	if proxyException("2001:db8::1", v6Exceptions, false) {
+		t.Fatal("2001:db8::1 must not match fe80::/10 or fc00::/7")
+	}
+
+	sys := parseSCUtil(`<dictionary> {
+  ExceptionsList : <array> {
+    0 : fe80::/10
+  }
+  HTTPSEnable : 1
+  HTTPSProxy : 127.0.0.1
+  HTTPSPort : 7890
+}`)
+	v6Req, _ := http.NewRequest(http.MethodGet, "https://[fe80::1]/health", nil)
+	if got := DescribeProxy(v6Req, sys.proxyFunc()); got != "direct" {
+		t.Fatalf("fe80::1 must bypass scutil proxy via IPv6 CIDR exception, got %q", got)
+	}
 }
 
 func TestBuildTransportModeSelection(t *testing.T) {
@@ -225,5 +261,83 @@ func TestDescribeProxyNilAndErrors(t *testing.T) {
 	bad := func(*http.Request) (*url.URL, error) { return nil, errors.New("boom") }
 	if got := DescribeProxy(req, bad); !strings.Contains(got, "proxy error") {
 		t.Fatalf("proxy error = %q", got)
+	}
+}
+
+func TestSystemProxyEnvAllProxyHTTPOnlyAndNoProxy(t *testing.T) {
+	scutilCalled := false
+	read := func(context.Context) (string, error) {
+		scutilCalled = true
+		return capturedSCUtil, nil
+	}
+	httpsReq, _ := http.NewRequest(http.MethodGet, "https://query1.finance.yahoo.com/v8/finance/chart/AAPL", nil)
+	httpReq, _ := http.NewRequest(http.MethodGet, "http://example.com/status", nil)
+
+	// 1. ALL_PROXY=socks5://... must apply to HTTPS/WSS and HTTP without invoking scutil.
+	clearProxyEnv(t)
+	t.Setenv("ALL_PROXY", "socks5://127.0.0.1:1080")
+	scutilCalled = false
+	tr, state, err := buildTransport(context.Background(), config.ProxySystem, "", read)
+	if err != nil {
+		t.Fatalf("ALL_PROXY buildTransport: %v", err)
+	}
+	if scutilCalled {
+		t.Fatal("ALL_PROXY must short-circuit scutil")
+	}
+	if state != "env: ALL_PROXY socks5://127.0.0.1:1080" {
+		t.Fatalf("unexpected state: %q", state)
+	}
+	if u, pErr := tr.Proxy(httpsReq); pErr != nil || u == nil || u.String() != "socks5://127.0.0.1:1080" {
+		t.Fatalf("HTTPS via ALL_PROXY = %v, %v", u, pErr)
+	}
+	if u, pErr := tr.Proxy(httpReq); pErr != nil || u == nil || u.String() != "socks5://127.0.0.1:1080" {
+		t.Fatalf("HTTP via ALL_PROXY = %v, %v", u, pErr)
+	}
+
+	// 2. NO_PROXY / no_proxy must bypass matching hosts, suffixes, ports, and CIDRs.
+	t.Setenv("NO_PROXY", "query1.finance.yahoo.com, .coingecko.com, 10.0.0.0/8, fe80::/10, example.org:8443")
+	if u, pErr := tr.Proxy(httpsReq); pErr != nil || u != nil {
+		t.Fatalf("NO_PROXY exact host should go direct, got %v, %v", u, pErr)
+	}
+	cgReq, _ := http.NewRequest(http.MethodGet, "https://api.coingecko.com/api/v3/ping", nil)
+	if u, pErr := tr.Proxy(cgReq); pErr != nil || u != nil {
+		t.Fatalf("NO_PROXY domain suffix should go direct, got %v, %v", u, pErr)
+	}
+	v4Req, _ := http.NewRequest(http.MethodGet, "https://10.1.2.3/ping", nil)
+	if u, pErr := tr.Proxy(v4Req); pErr != nil || u != nil {
+		t.Fatalf("NO_PROXY IPv4 CIDR should go direct, got %v, %v", u, pErr)
+	}
+	v6Req, _ := http.NewRequest(http.MethodGet, "https://[fe80::1]/ping", nil)
+	if u, pErr := tr.Proxy(v6Req); pErr != nil || u != nil {
+		t.Fatalf("NO_PROXY IPv6 CIDR should go direct, got %v, %v", u, pErr)
+	}
+	portMatchReq, _ := http.NewRequest(http.MethodGet, "https://example.org:8443/ping", nil)
+	if u, pErr := tr.Proxy(portMatchReq); pErr != nil || u != nil {
+		t.Fatalf("NO_PROXY host:port should go direct, got %v, %v", u, pErr)
+	}
+	portMissReq, _ := http.NewRequest(http.MethodGet, "https://example.org/ping", nil)
+	if u, pErr := tr.Proxy(portMissReq); pErr != nil || u == nil || u.String() != "socks5://127.0.0.1:1080" {
+		t.Fatalf("NO_PROXY port mismatch should still proxy, got %v, %v", u, pErr)
+	}
+
+	// 3. HTTP_PROXY alone must NOT bypass macOS scutil for HTTPS.
+	clearProxyEnv(t)
+	t.Setenv("HTTP_PROXY", "http://127.0.0.1:8888")
+	scutilCalled = false
+	tr, state, err = buildTransport(context.Background(), config.ProxySystem, "", read)
+	if err != nil {
+		t.Fatalf("HTTP_PROXY-only buildTransport: %v", err)
+	}
+	if !scutilCalled {
+		t.Fatal("HTTP_PROXY alone must not bypass scutil")
+	}
+	if state != "system: http://127.0.0.1:7890" {
+		t.Fatalf("HTTP_PROXY-only state = %q, want system scutil state", state)
+	}
+	if u, pErr := tr.Proxy(httpsReq); pErr != nil || u == nil || u.String() != "http://127.0.0.1:7890" {
+		t.Fatalf("HTTPS with HTTP_PROXY-only must use scutil proxy, got %v, %v", u, pErr)
+	}
+	if u, pErr := tr.Proxy(httpReq); pErr != nil || u == nil || u.String() != "http://127.0.0.1:8888" {
+		t.Fatalf("HTTP with HTTP_PROXY-only should honor HTTP_PROXY, got %v, %v", u, pErr)
 	}
 }

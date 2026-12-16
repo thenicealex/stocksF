@@ -52,8 +52,14 @@ func yahooChartRangeURLs(symbol, rng, interval, crumb string) []string {
 }
 
 func (p *YahooProvider) Fetch(ctx context.Context, symbol string, now time.Time) (Quote, error) {
+	client := p.client
+	if p.crumbs != nil && p.crumbs.Enabled() {
+		if c := p.crumbs.Client(); c != nil {
+			client = c
+		}
+	}
 	crumb := p.crumbs.Cached()
-	result, err := fetchWithRetry(ctx, p.client, yahooChartURLs(symbol, crumb), true,
+	result, err := fetchWithRetry(ctx, client, yahooChartURLs(symbol, crumb), true,
 		3, providerBackoffs, rejectHTMLResult)
 	if err != nil && p.crumbs.Enabled() && crumbTriggered(err) {
 		if crumb != "" {
@@ -63,7 +69,10 @@ func (p *YahooProvider) Fetch(ctx context.Context, symbol string, now time.Time)
 		// empty and the next provider is tried immediately.
 		if c, cerr := p.crumbs.Ensure(ctx); cerr == nil && c != "" && c != crumb {
 			crumb = c
-			result, err = fetchWithRetry(ctx, p.client, yahooChartURLs(symbol, c), true,
+			if cc := p.crumbs.Client(); cc != nil {
+				client = cc
+			}
+			result, err = fetchWithRetry(ctx, client, yahooChartURLs(symbol, c), true,
 				2, providerBackoffs, rejectHTMLResult)
 		}
 	}
@@ -75,7 +84,7 @@ func (p *YahooProvider) Fetch(ctx context.Context, symbol string, now time.Time)
 		older = cached
 	} else if ctx.Err() == nil {
 		subCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
-		if dailyRes, dErr := fetchWithRetry(subCtx, p.client,
+		if dailyRes, dErr := fetchWithRetry(subCtx, client,
 			yahooChartRangeURLs(symbol, "1y", "1d", crumb), true,
 			1, providerBackoffs, rejectHTMLResult); dErr == nil {
 			if parsed, pErr := parseYahooPoints(dailyRes.Body); pErr == nil && len(parsed.Points) > 1 {

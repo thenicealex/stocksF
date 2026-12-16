@@ -145,7 +145,6 @@ func (e *Engine) runRefreshPass(ctx context.Context, kind refreshKind) {
 	customFetcher := e.customFetcher
 	interval := e.interval
 	smartPower := e.smartPower
-	wsConnected := e.wsConnected
 	wsSpotConnected := e.wsSpotConnected || (e.wsConnected && !e.wsFuturesConnected)
 	wsFuturesConnected := e.wsFuturesConnected
 	wsTicks := make(map[string]time.Time, len(e.wsLastTick))
@@ -177,8 +176,7 @@ func (e *Engine) runRefreshPass(ctx context.Context, kind refreshKind) {
 			// Skip redundant REST polling for crypto symbols actively receiving
 			// live Binance WebSocket ticks (periodically refresh candle history).
 			if (wsSpotConnected && isStreamableCrypto(sym)) ||
-				(wsFuturesConnected && IsCryptoFutures(sym)) ||
-				(wsConnected && isStreamableCrypto(sym)) {
+				(wsFuturesConnected && IsCryptoFutures(sym)) {
 				tickAt := wsTicks[sym]
 				restAt := lastREST[sym]
 				if !tickAt.IsZero() && nowStart.Sub(tickAt) <= wsFreshWindow &&
@@ -367,10 +365,10 @@ func (e *Engine) runRefreshPass(ctx context.Context, kind refreshKind) {
 		e.cached = false // live data fully replaced the cache
 		e.snap.Cached = false
 	}
-	// A systemic failure is an explicit 403/429 or more than half the
-	// instruments failing (timeouts during a geo block look like that).
-	// One bad symbol alone must not pause the whole agent.
-	systemic := throttled || errors >= (len(toFetch)+1)/2
+	// A systemic failure is an explicit 403/429 or at least two symbols
+	// totaling half or more of the batch failing. One bad/delisted symbol
+	// alone must never pause the whole agent, even when len(toFetch) <= 2.
+	systemic := throttled || (errors >= 2 && errors >= (len(toFetch)+1)/2)
 	switch {
 	case errors == 0:
 		e.consecutiveThrottles = 0

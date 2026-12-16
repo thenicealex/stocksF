@@ -76,7 +76,7 @@ func NewChain(client *http.Client) *Chain {
 // Providers returns a copy of the configured providers (tests and the
 // diagnostics panel can inspect the chain without mutating it).
 func (c *Chain) Providers() []QuoteProvider {
-	return append([]QuoteProvider(nil), c.providers...)
+	return c.providerList()
 }
 
 // SetProviders replaces the chain's providers (used by unit tests).

@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -348,5 +349,84 @@ func TestBuildQuoteExpandedChartRanges(t *testing.T) {
 	if len(q.History[Range3M].Points) <= len(q.History[Range1M].Points) {
 		t.Errorf("3M (%d) should have more points than 1M (%d)",
 			len(q.History[Range3M].Points), len(q.History[Range1M].Points))
+	}
+}
+
+func TestParseBinanceTickerRejectsNonFiniteNumbers(t *testing.T) {
+	now := time.Now().UTC()
+
+	// Non-finite ChangePct ("P") must not produce NaN/Inf ChangePct.
+	for _, badPct := range []string{"NaN", "Inf", "+Inf", "-Inf", "Infinity"} {
+		raw := []byte(fmt.Sprintf(`{"stream":"btcusdt@ticker","data":{"s":"BTCUSDT","c":"98000","o":"97000","P":%q,"E":1796979600000}}`, badPct))
+		tick, ok := parseBinanceTickerMessage(raw, now)
+		if !ok {
+			t.Fatalf("expected valid price tick with bad P=%q to still parse", badPct)
+		}
+		if tick.HasPct || math.IsNaN(tick.ChangePct) || math.IsInf(tick.ChangePct, 0) {
+			t.Fatalf("non-finite ChangePct accepted for P=%q: %+v", badPct, tick)
+		}
+	}
+
+	// Non-finite Close ("c") must reject the entire message.
+	for _, badPrice := range []string{"NaN", "Inf", "-Inf"} {
+		raw := []byte(fmt.Sprintf(`{"stream":"btcusdt@ticker","data":{"s":"BTCUSDT","c":%q,"o":"97000","P":"1.0"}}`, badPrice))
+		if tick, ok := parseBinanceTickerMessage(raw, now); ok {
+			t.Fatalf("expected non-finite price c=%q to be rejected, got %+v", badPrice, tick)
+		}
+	}
+
+	// Non-finite Open ("o") must not leak NaN/Inf into Open24h.
+	rawOpen := []byte(`{"stream":"btcusdt@ticker","data":{"s":"BTCUSDT","c":"98000","o":"NaN","P":"1.0"}}`)
+	tick, ok := parseBinanceTickerMessage(rawOpen, now)
+	if !ok || math.IsNaN(tick.Open24h) || math.IsInf(tick.Open24h, 0) {
+		t.Fatalf("non-finite Open24h leaked: ok=%v tick=%+v", ok, tick)
+	}
+}
+
+func TestFuturesWSConnectedDoesNotSuppressSpotRESTFallback(t *testing.T) {
+	var mu sync.Mutex
+	calls := map[string]int{}
+
+	e := New(time.Minute, &http.Client{})
+	e.SetSymbols([]string{"BTCUSDT", "BTCUSDT.P"})
+	e.SetFetcher(fetcherFunc(func(_ context.Context, sym string) (Quote, error) {
+		mu.Lock()
+		calls[sym]++
+		mu.Unlock()
+		now := time.Now()
+		return buildQuote(sym, 95000, 94000, NewSeries([]Point{
+			{Time: now.Add(-time.Hour), Value: 94000},
+			{Time: now, Value: 95000},
+		}), now), nil
+	}))
+
+	// Initial pass populates fresh REST quotes and lastRESTFetch.
+	e.Refresh(context.Background())
+
+	// Simulate futures WS connected + spot WS disconnected, with fresh WS ticks
+	// previously recorded for both symbols.
+	e.setWSStateFor(true, true, false)
+	e.setWSStateFor(false, false, true)
+	now := time.Now()
+	e.mu.Lock()
+	e.wsLastTick["BTCUSDT"] = now
+	e.wsLastTick["BTCUSDT.P"] = now
+	e.mu.Unlock()
+
+	mu.Lock()
+	calls = map[string]int{}
+	mu.Unlock()
+
+	e.RefreshAuto(context.Background())
+
+	mu.Lock()
+	spotCalls := calls["BTCUSDT"]
+	perpCalls := calls["BTCUSDT.P"]
+	mu.Unlock()
+	if spotCalls != 1 {
+		t.Fatalf("disconnected spot WS must not suppress REST fallback for BTCUSDT (calls=%d)", spotCalls)
+	}
+	if perpCalls != 0 {
+		t.Fatalf("connected futures WS should skip redundant REST poll for BTCUSDT.P (calls=%d)", perpCalls)
 	}
 }

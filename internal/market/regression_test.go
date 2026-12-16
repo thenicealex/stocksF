@@ -722,3 +722,48 @@ func TestWSReadMessageEnforcesRFC6455Fragmentation(t *testing.T) {
 		t.Fatalf("assembled message = %q, want hello", string(msg))
 	}
 }
+
+// Regression (H4): a single bad/delisted symbol failing with a non-throttle error
+// must never engage systemic backoff even when len(toFetch) == 1 or 2.
+func TestSingleInvalidSymbolAloneDoesNotTriggerSystemicBackoff(t *testing.T) {
+	e := New(time.Minute, &http.Client{})
+	e.mu.Lock()
+	e.watchlist = []string{"DELISTED"}
+	e.symbols = []string{"DELISTED"}
+	e.mu.Unlock()
+	e.SetFetcher(fetcherFunc(func(_ context.Context, sym string) (Quote, error) {
+		return Quote{}, errors.New("not found")
+	}))
+
+	e.Refresh(context.Background())
+
+	e.mu.RLock()
+	backedOff := !e.backoffUntil.IsZero()
+	throttles := e.consecutiveThrottles
+	e.mu.RUnlock()
+	if backedOff || throttles != 0 {
+		t.Fatalf("len(toFetch)==1 invalid symbol engaged backoff: backoffUntil=%v throttles=%d", backedOff, throttles)
+	}
+
+	// Also verify len(toFetch) == 2 with 1 failing and 1 succeeding does not back off.
+	e2 := New(time.Minute, &http.Client{})
+	e2.mu.Lock()
+	e2.watchlist = []string{"DELISTED", "AAPL"}
+	e2.symbols = []string{"DELISTED", "AAPL"}
+	e2.mu.Unlock()
+	e2.SetFetcher(fetcherFunc(func(_ context.Context, sym string) (Quote, error) {
+		if sym == "DELISTED" {
+			return Quote{}, errors.New("not found")
+		}
+		return DemoQuote(sym, time.Now()), nil
+	}))
+	e2.Refresh(context.Background())
+
+	e2.mu.RLock()
+	backedOff2 := !e2.backoffUntil.IsZero()
+	throttles2 := e2.consecutiveThrottles
+	e2.mu.RUnlock()
+	if backedOff2 || throttles2 != 0 {
+		t.Fatalf("len(toFetch)==2 with 1 bad symbol engaged backoff: backoffUntil=%v throttles=%d", backedOff2, throttles2)
+	}
+}

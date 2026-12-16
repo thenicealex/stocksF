@@ -55,6 +55,18 @@ func newCrumbManagerWith(base *http.Client, enabled bool) *crumbManager {
 
 func (m *crumbManager) Enabled() bool { return m != nil && m.enabled }
 
+// Client returns an immutable *http.Client snapshot carrying the session's
+// CookieJar. Callers can use it concurrently with Reset() without races.
+func (m *crumbManager) Client() *http.Client {
+	if m == nil {
+		return nil
+	}
+	m.mu.Lock()
+	c := m.client
+	m.mu.Unlock()
+	return c
+}
+
 // Cached returns an already-bootstrapped crumb without any network call.
 // Crumbs older than crumbTTL are expired so long-running sessions self-heal.
 func (m *crumbManager) Cached() string {
@@ -84,8 +96,9 @@ func (m *crumbManager) Invalidate(bad string) {
 	m.mu.Unlock()
 }
 
-// Reset discards cached crumbs and installs a fresh CookieJar so switching
-// proxies never carries stale exit-IP cookies onto the new route.
+// Reset discards cached crumbs and swaps in a fresh *http.Client with a new
+// CookieJar so switching proxies never carries stale exit-IP cookies onto the
+// new route and concurrent callers holding a prior Client() snapshot stay race-free.
 func (m *crumbManager) Reset() {
 	if m == nil {
 		return
@@ -95,9 +108,11 @@ func (m *crumbManager) Reset() {
 	m.crumbAt = time.Time{}
 	m.failedAt = time.Time{}
 	if m.client != nil {
+		next := *m.client
 		if jar, err := cookiejar.New(nil); err == nil {
-			m.client.Jar = jar
+			next.Jar = jar
 		}
+		m.client = &next
 	}
 	m.mu.Unlock()
 }

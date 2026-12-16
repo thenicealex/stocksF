@@ -403,3 +403,90 @@ func TestCrumbManagerBootstrapAndYahooRetry(t *testing.T) {
 		t.Fatal("crumb must be query-escaped")
 	}
 }
+
+func TestYahooProviderSendsCrumbSessionCookiesAndResetIsRaceFree(t *testing.T) {
+	now := time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC)
+	var mu sync.Mutex
+	var seenChartCookies []string
+	var seenDailyCookies []string
+
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		switch {
+		case r.URL.Host == "fc.yahoo.com":
+			h := http.Header{}
+			h.Set("Set-Cookie", "A1=session-cookie; Domain=.yahoo.com; Path=/")
+			return &http.Response{
+				StatusCode: http.StatusNotFound,
+				Body:       io.NopCloser(strings.NewReader("not found")),
+				Header:     h,
+			}, nil
+		case strings.HasSuffix(r.URL.Path, "/v1/test/getcrumb"):
+			if c, err := r.Cookie("A1"); err != nil || c.Value != "session-cookie" {
+				return fixtureResponse(http.StatusUnauthorized, "text/plain", "missing bootstrap cookie"), nil
+			}
+			return fixtureResponse(http.StatusOK, "text/plain", "crumb-xyz"), nil
+		case strings.Contains(r.URL.RawQuery, "crumb=crumb-xyz"):
+			cookieVal := ""
+			if c, err := r.Cookie("A1"); err == nil {
+				cookieVal = c.Value
+			}
+			mu.Lock()
+			if r.URL.Query().Get("range") == "1y" {
+				seenDailyCookies = append(seenDailyCookies, cookieVal)
+			} else {
+				seenChartCookies = append(seenChartCookies, cookieVal)
+			}
+			mu.Unlock()
+			if cookieVal != "session-cookie" {
+				return fixtureResponse(http.StatusUnauthorized, "text/plain", "missing chart cookie"), nil
+			}
+			return jsonResponse(chartFixture(now, "AAPL", 235.0)), nil
+		default:
+			return fixtureResponse(http.StatusUnauthorized, "text/plain", "need crumb+cookie"), nil
+		}
+	})}
+
+	cm := newCrumbManagerWith(client, true)
+	p := &YahooProvider{client: client, crumbs: cm}
+	q, err := p.Fetch(context.Background(), "AAPL", now)
+	if err != nil || q.Price != 235.0 {
+		t.Fatalf("YahooProvider.Fetch with cookies = %+v, err=%v", q, err)
+	}
+	mu.Lock()
+	chartGot := append([]string(nil), seenChartCookies...)
+	dailyGot := append([]string(nil), seenDailyCookies...)
+	mu.Unlock()
+	if len(chartGot) == 0 || chartGot[0] != "session-cookie" {
+		t.Fatalf("YahooProvider chart request did not receive bootstrapped cookie: %v", chartGot)
+	}
+	if len(dailyGot) == 0 || dailyGot[0] != "session-cookie" {
+		t.Fatalf("YahooProvider daily request did not receive bootstrapped cookie: %v", dailyGot)
+	}
+
+	// Concurrent Client() reads + Reset() swaps must be race-free under -race.
+	var wg sync.WaitGroup
+	for g := 0; g < 4; g++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 100; i++ {
+				c := cm.Client()
+				if c == nil || c.Jar == nil {
+					t.Errorf("Client() returned client without Jar: %v", c)
+					return
+				}
+				_, _ = p.Fetch(context.Background(), "AAPL", now)
+			}
+		}()
+	}
+	for g := 0; g < 2; g++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 100; i++ {
+				cm.Reset()
+			}
+		}()
+	}
+	wg.Wait()
+}

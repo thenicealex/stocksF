@@ -205,3 +205,38 @@ func TestDefaultProviderSetCoversAllAssetClasses(t *testing.T) {
 		t.Fatalf("crypto order = %v", crypto)
 	}
 }
+
+func TestChainProvidersConcurrentWithSetProviders(t *testing.T) {
+	c := NewChain(&http.Client{})
+	p1 := &scriptedProvider{name: providerYahoo, supports: true}
+	p2 := &scriptedProvider{name: providerStooq, supports: true}
+
+	var wg sync.WaitGroup
+	for g := 0; g < 4; g++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 200; i++ {
+				if i%2 == 0 {
+					c.SetProviders([]QuoteProvider{p1, p2})
+				} else {
+					c.SetProviders([]QuoteProvider{p2})
+				}
+			}
+		}()
+	}
+	for g := 0; g < 4; g++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 200; i++ {
+				provs := c.Providers()
+				if len(provs) == 0 {
+					t.Errorf("unexpected empty providers slice")
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+}

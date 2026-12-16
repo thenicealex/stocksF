@@ -232,6 +232,9 @@ func proxyException(host string, exceptions []string, excludeSimple bool) bool {
 	if h == "" || h == "localhost" || h == "::1" || strings.HasPrefix(h, "127.") {
 		return true
 	}
+	if ip := net.ParseIP(stripIPv6Zone(h)); ip != nil && ip.IsLoopback() {
+		return true
+	}
 	simple := !strings.Contains(h, ".") && !strings.Contains(h, ":")
 	for _, raw := range exceptions {
 		rule := strings.ToLower(strings.Trim(strings.TrimSpace(raw), "[]"))
@@ -247,7 +250,7 @@ func proxyException(host string, exceptions []string, excludeSimple bool) bool {
 		}
 		if strings.Contains(rule, "/") {
 			if network, ok := parseCIDRException(rule); ok {
-				if ip := net.ParseIP(h); ip != nil && network.Contains(ip) {
+				if ip := net.ParseIP(stripIPv6Zone(h)); ip != nil && network.Contains(ip) {
 					return true
 				}
 			}
@@ -272,9 +275,14 @@ func proxyException(host string, exceptions []string, excludeSimple bool) bool {
 	return excludeSimple && simple
 }
 
-// parseCIDRException accepts full ("10.0.0.0/8") and abbreviated macOS
-// forms ("169.254/16", "10/8") by zero-padding the missing octets.
+// parseCIDRException accepts standard IPv4/IPv6 CIDRs ("10.0.0.0/8",
+// "fe80::/10", "fc00::/7") and abbreviated macOS IPv4 forms ("169.254/16",
+// "10/8") by zero-padding missing octets.
 func parseCIDRException(rule string) (*net.IPNet, bool) {
+	rule = strings.TrimSpace(rule)
+	if _, network, err := net.ParseCIDR(rule); err == nil {
+		return network, true
+	}
 	parts := strings.SplitN(rule, "/", 2)
 	if len(parts) != 2 {
 		return nil, false
@@ -302,15 +310,28 @@ func parseCIDRException(rule string) (*net.IPNet, bool) {
 	return network, true
 }
 
-// envProxyNames are read in the same precedence order as Go's own
-// httpproxy.FromEnvironment, so a shell override wins over scutil.
-var envProxyNames = []string{
-	"HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy",
-	"HTTP_PROXY", "http_proxy",
+func stripIPv6Zone(host string) string {
+	if strings.Contains(host, ":") {
+		if i := strings.IndexByte(host, '%'); i >= 0 {
+			return host[:i]
+		}
+	}
+	return host
 }
 
-func envProxyState() string {
-	for _, key := range envProxyNames {
+// envProxyNames lists all proxy URL environment variables (used by tests).
+var (
+	envHTTPSProxyNames = []string{"HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"}
+	envHTTPProxyNames  = []string{"HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"}
+	envAllProxyNames   = []string{"ALL_PROXY", "all_proxy"}
+	envProxyNames      = []string{
+		"HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy",
+		"HTTP_PROXY", "http_proxy",
+	}
+)
+
+func firstEnvProxy(keys []string) (string, *url.URL) {
+	for _, key := range keys {
 		v := strings.TrimSpace(os.Getenv(key))
 		if v == "" {
 			continue
@@ -319,9 +340,142 @@ func envProxyState() string {
 		if err != nil || u.Host == "" {
 			continue
 		}
+		return key, u
+	}
+	return "", nil
+}
+
+func firstEnvValue(keys ...string) string {
+	for _, key := range keys {
+		if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+// envHTTPSProxyState reports whether an environment proxy applies to HTTPS/WSS
+// requests (HTTPS_PROXY/https_proxy/ALL_PROXY/all_proxy). A bare HTTP_PROXY
+// does not apply to HTTPS and must not bypass macOS scutil settings.
+func envHTTPSProxyState() string {
+	if key, u := firstEnvProxy(envHTTPSProxyNames); u != nil {
 		return "env: " + key + " " + u.Redacted()
 	}
 	return ""
+}
+
+func envProxyFunc() func(*http.Request) (*url.URL, error) {
+	return func(req *http.Request) (*url.URL, error) {
+		u, _, err := resolveEnvProxy(req)
+		return u, err
+	}
+}
+
+func resolveEnvProxy(req *http.Request) (*url.URL, bool, error) {
+	if req == nil || req.URL == nil {
+		return nil, false, nil
+	}
+	var keys []string
+	switch strings.ToLower(req.URL.Scheme) {
+	case "https", "wss":
+		keys = envHTTPSProxyNames
+	case "http", "ws":
+		keys = envHTTPProxyNames
+	default:
+		keys = envAllProxyNames
+	}
+	_, proxyURL := firstEnvProxy(keys)
+	if proxyURL == nil {
+		return nil, false, nil
+	}
+	host := strings.ToLower(strings.Trim(strings.TrimSpace(req.URL.Hostname()), "[]"))
+	host = strings.TrimSuffix(host, ".")
+	if host == "" || host == "localhost" || host == "::1" || strings.HasPrefix(host, "127.") {
+		return nil, true, nil
+	}
+	if ip := net.ParseIP(stripIPv6Zone(host)); ip != nil && ip.IsLoopback() {
+		return nil, true, nil
+	}
+	if noProxyMatch(req.URL, firstEnvValue("NO_PROXY", "no_proxy")) {
+		return nil, true, nil
+	}
+	return proxyURL, true, nil
+}
+
+func noProxyMatch(reqURL *url.URL, noProxy string) bool {
+	if reqURL == nil || strings.TrimSpace(noProxy) == "" {
+		return false
+	}
+	host := strings.ToLower(strings.Trim(strings.TrimSpace(reqURL.Hostname()), "[]"))
+	host = strings.TrimSuffix(host, ".")
+	if host == "" {
+		return false
+	}
+	port := reqURL.Port()
+	if port == "" {
+		switch strings.ToLower(reqURL.Scheme) {
+		case "http", "ws":
+			port = "80"
+		case "https", "wss":
+			port = "443"
+		}
+	}
+	hostNoZone := stripIPv6Zone(host)
+	reqIP := net.ParseIP(hostNoZone)
+
+	for _, raw := range strings.Split(noProxy, ",") {
+		rule := strings.ToLower(strings.TrimSpace(raw))
+		if rule == "" {
+			continue
+		}
+		if rule == "*" {
+			return true
+		}
+		if strings.Contains(rule, "/") {
+			if network, ok := parseCIDRException(rule); ok && reqIP != nil && network.Contains(reqIP) {
+				return true
+			}
+			continue
+		}
+		ruleHost := rule
+		rulePort := ""
+		if h, p, err := net.SplitHostPort(rule); err == nil {
+			ruleHost = h
+			rulePort = p
+		}
+		ruleHost = strings.TrimSuffix(strings.Trim(ruleHost, "[]"), ".")
+		if ruleHost == "" {
+			continue
+		}
+		if rulePort != "" && port != rulePort {
+			continue
+		}
+		if reqIP != nil {
+			if ruleIP := net.ParseIP(stripIPv6Zone(ruleHost)); ruleIP != nil && reqIP.Equal(ruleIP) {
+				return true
+			}
+			continue
+		}
+		if strings.HasPrefix(ruleHost, "*.") {
+			trimmed := strings.TrimPrefix(ruleHost, "*.")
+			if trimmed != "" && (host == trimmed || strings.HasSuffix(host, "."+trimmed)) {
+				return true
+			}
+			continue
+		}
+		if strings.HasPrefix(ruleHost, "*") {
+			suffix := strings.TrimPrefix(ruleHost, "*")
+			if suffix != "" && strings.HasSuffix(host, suffix) {
+				return true
+			}
+			continue
+		}
+		trimmed := strings.TrimPrefix(ruleHost, ".")
+		if trimmed != "" && (host == trimmed || strings.HasSuffix(host, "."+trimmed)) {
+			return true
+		}
+	}
+	return false
 }
 
 // parseProxyURL tolerates scheme-less "host:port" values from the settings
@@ -376,15 +530,15 @@ func buildTransport(ctx context.Context, mode, customURL string, scutil func(con
 		tr.Proxy = http.ProxyURL(u)
 		return tr, "custom: " + u.Redacted(), nil
 	default: // config.ProxySystem and unknown values (config.Normalize maps them here)
-		if state := envProxyState(); state != "" {
-			tr.Proxy = http.ProxyFromEnvironment
+		if state := envHTTPSProxyState(); state != "" {
+			tr.Proxy = envProxyFunc()
 			return tr, state, nil
 		}
 		out, err := scutil(ctx)
 		if err != nil {
 			// No settings available: fall back to whatever the environment
 			// says at request time (usually direct) rather than failing.
-			tr.Proxy = http.ProxyFromEnvironment
+			tr.Proxy = envProxyFunc()
 			return tr, "direct (scutil unavailable: " + err.Error() + ")", nil
 		}
 		settings := parseSCUtil(out)
@@ -395,14 +549,20 @@ func buildTransport(ctx context.Context, mode, customURL string, scutil func(con
 			if settings.pacURL != "" {
 				state += " " + settings.pacURL
 			}
-			tr.Proxy = http.ProxyFromEnvironment
+			tr.Proxy = envProxyFunc()
 			return tr, state, nil
 		}
 		if !settings.anyEnabled() {
-			tr.Proxy = http.ProxyFromEnvironment
+			tr.Proxy = envProxyFunc()
 			return tr, "direct", nil
 		}
-		tr.Proxy = settings.proxyFunc()
+		sysProxy := settings.proxyFunc()
+		tr.Proxy = func(req *http.Request) (*url.URL, error) {
+			if u, handled, err := resolveEnvProxy(req); handled || err != nil {
+				return u, err
+			}
+			return sysProxy(req)
+		}
 		return tr, "system: " + settings.describe(), nil
 	}
 }

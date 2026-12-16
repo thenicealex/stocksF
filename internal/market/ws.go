@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -137,11 +138,14 @@ func parseBinanceTickerMessage(raw []byte, fallbackNow time.Time) (wsTick, bool)
 	if err != nil || !validPrice(price) {
 		return wsTick{}, false
 	}
-	open24h, _ := strconv.ParseFloat(strings.TrimSpace(msg.Open), 64)
+	var open24h float64
+	if o, oErr := strconv.ParseFloat(strings.TrimSpace(msg.Open), 64); oErr == nil && validPrice(o) {
+		open24h = o
+	}
 	var pct float64
 	hasPct := false
 	if msg.ChangePct != "" {
-		if v, pErr := strconv.ParseFloat(strings.TrimSpace(msg.ChangePct), 64); pErr == nil {
+		if v, pErr := strconv.ParseFloat(strings.TrimSpace(msg.ChangePct), 64); pErr == nil && !math.IsNaN(v) && !math.IsInf(v, 0) {
 			pct = v
 			hasPct = true
 		}
