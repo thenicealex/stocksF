@@ -156,23 +156,41 @@ internal/market/           feeds, snapshots, search, session, FX math
   diagnostics.go           Diagnostic type shown in the inline panel
   proxy.go                 env / scutil --proxy / custom / direct transports
   httpclient.go            shared proxy-aware client
-  providers.go             Yahoo, Stooq, Frankfurter, ExchangeRate, Binance, CoinGecko
+  providers.go             QuoteProvider interface & daily history cache helpers
+  provider_equity.go       Yahoo & Stooq equity/index/commodity providers
+  provider_fx.go           Frankfurter & ExchangeRate FX providers
+  provider_crypto.go       Binance spot/futures & CoinGecko crypto providers
   chain.go                 ordered fallback, retries, singleflight dedup
   crumb.go                 opt-in lazy Yahoo cookie/crumb manager
   cache.go                 last-known-good snapshot on disk (os.UserCacheDir)
   fetch.go                 shared HTTP fetch helpers + quote normalization
   search.go                Yahoo autocomplete client + offline fallback
-  engine.go                goroutines, timeouts, backoff, subscribers, cache wiring
-internal/ui/               native tray, flyout, charts, converter
-  app.go                   Tray, NewFlyout, actions, main-thread marshalling
-  view.go                  sections, watchlist, converter, footer
+  ws.go                    Binance WebSocket stream lifecycle & ticker parsing
+  ws_conn.go               RFC 6455 WebSocket client & proxy tunnel dialing
+  engine.go                engine core, snapshot state, subscribers, cache wiring
+  engine_proxy.go          live proxy transport switching & system proxy refresh
+  engine_refresh.go        refresh loop, backoff, concurrent fetch orchestration
+  engine_settings.go       smart power, WebSocket toggle, network latency probe
+internal/ui/               native tray, flyout, charts, converter, settings
+  app.go                   Tray, NewFlyout, lifecycle, main-thread marshalling
+  app_actions.go           selection, watchlist, search, alert & hotkey actions
+  view.go                  popover root layout, detail chart, shared badges
+  view_topbar.go           header bar, search input, theme capsule, category filters
+  view_watchlist.go        scrollable watchlist rows, sparklines, hover actions
+  view_converter.go        multi-currency converter section & dropdowns
   charts.go                crosshair, tooltip, dashed reference, dark-aware colours
   theme.go                 scrim, secondary ink, grid ink, fade helpers
+  motion.go                standardized spring and animation timing tokens
+  icons.go                 SF Symbols + embedded SVG icon helpers
   diagnostics.go           clickable error counter + inline diagnostics panel
-  settings.go              ⚙ proxy mode / custom URL editor
+  settings.go              tray format, hotkey, proxy/backup/alert settings actions
+  settings_window.go       standalone Settings window lifecycle & routing
+  settings_sections.go     General, Menu Bar, Network, Data settings tabs
+  settings_logic.go        settings controls, hotkey recorder, network test, backup
+  settings_widgets.go      settings sidebar, cards, rows & reusable controls
   search.go                debounced lookup + dropdown
   alerts.go                inline editor, one-shot evaluation, notifications
-  tray.go                  rotation, flash/tint dot icon, login item
+  tray.go                  rotation, flash/tint dot icon, login item, tray format
   format.go                price/percent/amount formatting (2dp fiat, 4-6dp crypto)
 ```
 
