@@ -141,44 +141,81 @@ func (a *App) reloadFromStore() {
 	a.syncLinuxTrayMenu()
 }
 
+func (a *App) showErrorDialog(title, msg string) {
+	if a.errorDialogFn != nil {
+		a.errorDialogFn(title, msg)
+		return
+	}
+	go mygo.Dialog.Error(title, msg)
+}
+
+func (a *App) finishExport(path string, stripped bool, saveErr error) {
+	if saveErr != nil {
+		a.settingsStatus = "Export failed: " + shortError(saveErr.Error())
+		a.showErrorDialog("Export Failed", saveErr.Error())
+	} else {
+		a.settingsStatus = exportSuccessStatus(path, stripped)
+	}
+	a.invalidatePanel()
+	a.invalidateSettings()
+}
+
+func (a *App) finishImport(path string, importErr error) {
+	if importErr != nil {
+		a.settingsStatus = "Import failed: " + shortError(importErr.Error())
+		a.showErrorDialog("Import Failed", importErr.Error())
+		a.invalidatePanel()
+		a.invalidateSettings()
+		return
+	}
+	a.reloadFromStore()
+	a.settingsStatus = fmt.Sprintf("Imported %d symbols from %s",
+		len(a.store.Config().Watchlist), filepath.Base(path))
+	a.invalidatePanel()
+	a.invalidateSettings()
+}
+
 func (a *App) exportConfigAction() {
 	if a.exportPathFn != nil {
 		path, err := a.exportPathFn()
 		if err != nil {
 			a.settingsStatus = "Export failed: " + shortError(err.Error())
+			a.invalidateSettings()
 			return
 		}
 		if strings.TrimSpace(path) != "" {
 			a.exportConfigTo(path)
+			a.invalidateSettings()
 		}
 		return
 	}
 	if !a.isReady() || a.store == nil {
 		a.settingsStatus = "Export dialog unavailable headlessly"
+		a.invalidateSettings()
 		return
 	}
 	panel := a.dialogParent()
 	go func() {
-		path, err := mygo.Dialog.Save(mygo.SaveDialogOptions{
-			Parent:      panel,
-			Title:       "Export stocksF Settings",
-			DefaultPath: "stocksF-backup.json",
-			ButtonLabel: "Export",
-			Filters:     []mygo.FileFilter{{Name: "JSON Backup", Extensions: []string{"json"}}},
-		})
+		var path string
+		var err error
+		if a.saveDialogFn != nil {
+			path, err = a.saveDialogFn()
+		} else {
+			path, err = mygo.Dialog.Save(mygo.SaveDialogOptions{
+				Parent:      panel,
+				Title:       "Export stocksF Settings",
+				DefaultPath: "stocksF-backup.json",
+				ButtonLabel: "Export",
+				Filters:     []mygo.FileFilter{{Name: "JSON Backup", Extensions: []string{"json"}}},
+			})
+		}
 		if err != nil || strings.TrimSpace(path) == "" {
 			return
 		}
 		stripped := config.HasProxyCredentials(a.store.Config().ProxyURL)
 		saveErr := a.store.ExportFile(path)
-		mygo.RunOnMain(func() {
-			if saveErr != nil {
-				a.settingsStatus = "Export failed: " + shortError(saveErr.Error())
-				go mygo.Dialog.Error("Export Failed", saveErr.Error())
-			} else {
-				a.settingsStatus = exportSuccessStatus(path, stripped)
-			}
-			a.invalidatePanel()
+		a.runOnMain(func() {
+			a.finishExport(path, stripped, saveErr)
 		})
 	}()
 }
@@ -188,41 +225,41 @@ func (a *App) importConfigAction() {
 		path, err := a.importPathFn()
 		if err != nil {
 			a.settingsStatus = "Import failed: " + shortError(err.Error())
+			a.invalidateSettings()
 			return
 		}
 		if strings.TrimSpace(path) != "" {
 			a.importConfigFrom(path)
+			a.invalidateSettings()
 		}
 		return
 	}
 	if !a.isReady() || a.store == nil {
 		a.settingsStatus = "Import dialog unavailable headlessly"
+		a.invalidateSettings()
 		return
 	}
 	panel := a.dialogParent()
 	go func() {
-		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
-			Parent:      panel,
-			Title:       "Import stocksF Settings",
-			ButtonLabel: "Import",
-			Filters:     []mygo.FileFilter{{Name: "JSON Backup", Extensions: []string{"json"}}},
-		})
+		var paths []string
+		var err error
+		if a.openDialogFn != nil {
+			paths, err = a.openDialogFn()
+		} else {
+			paths, err = mygo.Dialog.Open(mygo.OpenDialogOptions{
+				Parent:      panel,
+				Title:       "Import stocksF Settings",
+				ButtonLabel: "Import",
+				Filters:     []mygo.FileFilter{{Name: "JSON Backup", Extensions: []string{"json"}}},
+			})
+		}
 		if err != nil || len(paths) == 0 || strings.TrimSpace(paths[0]) == "" {
 			return
 		}
 		path := paths[0]
 		importErr := a.store.ImportFile(path)
-		mygo.RunOnMain(func() {
-			if importErr != nil {
-				a.settingsStatus = "Import failed: " + shortError(importErr.Error())
-				go mygo.Dialog.Error("Import Failed", importErr.Error())
-				a.invalidatePanel()
-				return
-			}
-			a.reloadFromStore()
-			a.settingsStatus = fmt.Sprintf("Imported %d symbols from %s",
-				len(a.store.Config().Watchlist), filepath.Base(path))
-			a.invalidatePanel()
+		a.runOnMain(func() {
+			a.finishImport(path, importErr)
 		})
 	}()
 }

@@ -199,13 +199,15 @@ func (a *App) watchlistView(c *mui.Context, t *mui.Theme, ds DesignTokens) {
 									RenderIcon(c, pinIcon, 12, pinInk)
 								})
 
+								upDisabled := wlIdx <= 0
 								upBtn := mui.Row(c.Key("up:"+sym)).Size(22, 22).Radius(11).
 									AlignItems(mui.Center).Justify(mui.Center).
 									Label("Move " + sym + " up").Tooltip("Move up").
+									Disabled(upDisabled).DimDisabled(false).
 									OnClick(func() { a.moveSymbol(sym, -1) })
 								upHover := upBtn.Hovered()
 								upInk := ds.TextSecondary
-								if wlIdx <= 0 {
+								if upDisabled {
 									upInk = ds.TextMuted.Alpha(0.45)
 								} else if upHover {
 									upBtn.Background(ds.BgControlHover)
@@ -215,13 +217,15 @@ func (a *App) watchlistView(c *mui.Context, t *mui.Theme, ds DesignTokens) {
 									RenderIcon(c, IconChevronUp, 12, upInk)
 								})
 
+								downDisabled := wlIdx < 0 || wlIdx >= wlLen-1
 								downBtn := mui.Row(c.Key("down:"+sym)).Size(22, 22).Radius(11).
 									AlignItems(mui.Center).Justify(mui.Center).
 									Label("Move " + sym + " down").Tooltip("Move down").
+									Disabled(downDisabled).DimDisabled(false).
 									OnClick(func() { a.moveSymbol(sym, 1) })
 								downHover := downBtn.Hovered()
 								downInk := ds.TextSecondary
-								if wlIdx < 0 || wlIdx >= wlLen-1 {
+								if downDisabled {
 									downInk = ds.TextMuted.Alpha(0.45)
 								} else if downHover {
 									downBtn.Background(ds.BgControlHover)

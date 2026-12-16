@@ -542,6 +542,7 @@ func (a *App) settingsMatches() []settingEntry {
 // jumpToSetting opens the section of a filtered result and clears the filter.
 func (a *App) jumpToSetting(section int) {
 	a.cancelRecording()
+	a.sw.proxyFocused = false
 	a.sw.section = section
 	a.sw.filter = ""
 	a.settingsStatus = ""
@@ -551,7 +552,10 @@ func (a *App) jumpToSetting(section int) {
 func (a *App) selectSection(section int) {
 	if a.sw.section != section {
 		a.cancelRecording()
-		a.commitProxyURL()
+		if a.sw.section == secNetwork && a.sw.proxyFocused {
+			a.commitProxyURL()
+		}
+		a.sw.proxyFocused = false
 		a.settingsStatus = ""
 	}
 	a.sw.section = section

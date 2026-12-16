@@ -124,7 +124,9 @@ type trayState struct {
 	rotationStop  chan struct{}
 	rotationIdx   int
 	flashDir      int
+	flashGen      uint64
 	flashTimer    *time.Timer
+	flashDelay    time.Duration
 	appearanceOff func()
 	themeOff      func()
 }
@@ -173,9 +175,19 @@ type App struct {
 	importPathFn    func() (string, error)
 	newTrayFn       func(mygo.TrayOptions) (*mygo.Tray, error)
 	probeFn         func(context.Context) market.NetworkProbeResult
-	updateCheckFn   func(context.Context, string) (update.CheckResult, error)
-	updateInstallFn func(context.Context, update.Release, func(update.Progress)) (update.InstallOutcome, error)
-	quitFn          func()
+	updateCheckFn          func(context.Context, string) (update.CheckResult, error)
+	updateInstallFn        func(context.Context, update.Release, func(update.Progress)) (update.InstallOutcome, error)
+	quitFn                 func()
+	runOnMainFn            func(func())
+	updateTrayFn           func()
+	setOpenAtLoginFn       func(bool) error
+	hotkeyRegisterFn       func(string, mygo.GlobalShortcutOptions, func()) error
+	hotkeyUnregisterFn     func(string)
+	saveDialogFn           func() (string, error)
+	openDialogFn           func() ([]string, error)
+	errorDialogFn          func(string, string)
+	themeSourceFn          func(mygo.ThemeSource)
+	onInvalidateSettingsFn func()
 
 	// Latest-wins mailbox for OnQuotes so bursts of snapshots never pile up
 	// redundant work on the UI run loop or apply out of sequence.
@@ -256,6 +268,18 @@ func (a *App) SetAppMeta(version, bundleID string) {
 }
 
 func (a *App) isReady() bool { return a.ready.Load() }
+
+func (a *App) runOnMain(fn func()) {
+	if a.runOnMainFn != nil {
+		a.runOnMainFn(fn)
+		return
+	}
+	mygo.RunOnMain(fn)
+}
+
+func (a *App) hasTray() bool {
+	return a.tray != nil || a.updateTrayFn != nil
+}
 
 // Ready is the mygo.App.WhenReady callback. main.go owns OnWillQuit, so
 // this only builds the tray, its click handlers and the v0.2 timers.
@@ -412,6 +436,8 @@ func (a *App) Cleanup() {
 	a.clearGlobalHotkey()
 	a.stopRotation()
 	a.stopSearch()
+	a.flashGen++
+	a.flashDir = 0
 	if a.flashTimer != nil {
 		a.flashTimer.Stop()
 		a.flashTimer = nil
@@ -502,7 +528,12 @@ func (a *App) applyNativeTheme(mode string) {
 	if !a.isReady() {
 		return
 	}
-	mygo.Theme.SetSource(themeSourceFor(mode))
+	src := themeSourceFor(mode)
+	if a.themeSourceFn != nil {
+		a.themeSourceFn(src)
+		return
+	}
+	mygo.Theme.SetSource(src)
 }
 
 // applyViewTheme enforces the effective light/dark mui.Theme on c so both the
@@ -539,6 +570,10 @@ func (a *App) setThemeMode(mode string) {
 
 // updateTray keeps the shown ticker and its hover description current.
 func (a *App) updateTray() {
+	if a.updateTrayFn != nil {
+		a.updateTrayFn()
+		return
+	}
 	if a.tray == nil {
 		return
 	}

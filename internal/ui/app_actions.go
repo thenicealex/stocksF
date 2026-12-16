@@ -109,20 +109,23 @@ func (a *App) quit() {
 	}
 }
 
-// refreshNow is the manual Refresh button. The engine drops overlapping
-// calls, so a click never piles up network work.
+// refreshNow is the manual Refresh button. Overlapping calls are dropped
+// before spawning a goroutine so a second click cannot clear a.refreshing while
+// the first fetch is still in flight.
 func (a *App) refreshNow() {
 	if a.engine == nil {
 		return
 	}
-	a.refreshing.Store(true)
+	if !a.refreshing.CompareAndSwap(false, true) {
+		return
+	}
 	a.invalidatePanel()
 	ctx := a.engine.Context()
 	go func() {
 		a.engine.Refresh(ctx)
 		a.refreshing.Store(false)
 		if a.isReady() {
-			mygo.RunOnMain(func() {
+			a.runOnMain(func() {
 				a.invalidatePanel()
 			})
 		}
@@ -137,17 +140,36 @@ func (a *App) pin(sym string) {
 	a.updateTray()
 }
 
+func (a *App) symbolMatchesFilter(sym string) bool {
+	if a.filter == "" {
+		return true
+	}
+	var cat market.Category
+	if q, ok := a.snap.Quote(sym); ok && q.Category != "" {
+		cat = q.Category
+	} else {
+		cat = market.Classify(sym)
+	}
+	return cat == a.filter
+}
+
 func (a *App) watchlistPosition(sym string) (int, int) {
 	if a.store == nil {
 		return -1, 0
 	}
+	sym = config.NormalizeSymbol(sym)
 	list := a.store.Config().Watchlist
-	for i, s := range list {
-		if s == sym {
-			return i, len(list)
+	idx, total := -1, 0
+	for _, s := range list {
+		if !a.symbolMatchesFilter(s) {
+			continue
 		}
+		if s == sym {
+			idx = total
+		}
+		total++
 	}
-	return -1, len(list)
+	return idx, total
 }
 
 // syncSnapshotOrder immediately reorders/prunes a.snap.Quotes to match the
@@ -183,13 +205,50 @@ func (a *App) syncSnapshotOrder() {
 }
 
 // moveSymbol reorders one watchlist entry and keeps both the live view and
-// engine fetch set in step with the persisted order.
+// engine fetch set in step with the persisted order. When a category filter is
+// active, it swaps sym with the adjacent matching symbol in Watchlist.
 func (a *App) moveSymbol(sym string, delta int) {
-	if a.store == nil {
+	if a.store == nil || delta == 0 {
 		return
 	}
+	norm := config.NormalizeSymbol(sym)
 	moved := false
-	if err := a.store.Update(func(c *config.Config) { moved = c.MoveSymbol(sym, delta) }); err != nil || !moved {
+	if err := a.store.Update(func(c *config.Config) {
+		if a.filter == "" {
+			moved = c.MoveSymbol(norm, delta)
+			return
+		}
+		cur := -1
+		for i, s := range c.Watchlist {
+			if s == norm {
+				cur = i
+				break
+			}
+		}
+		if cur < 0 {
+			return
+		}
+		step, steps := 1, delta
+		if delta < 0 {
+			step, steps = -1, -delta
+		}
+		target := cur
+		for remaining := steps; remaining > 0; remaining-- {
+			next := target + step
+			for next >= 0 && next < len(c.Watchlist) && !a.symbolMatchesFilter(c.Watchlist[next]) {
+				next += step
+			}
+			if next < 0 || next >= len(c.Watchlist) {
+				return
+			}
+			target = next
+		}
+		if target == cur {
+			return
+		}
+		c.Watchlist[cur], c.Watchlist[target] = c.Watchlist[target], c.Watchlist[cur]
+		moved = true
+	}); err != nil || !moved {
 		return
 	}
 	a.syncSnapshotOrder()
@@ -208,6 +267,9 @@ func (a *App) removeSymbol(sym string) {
 	removed := false
 	if err := a.store.Update(func(c *config.Config) { removed = c.Remove(sym) }); err != nil || !removed {
 		return
+	}
+	if a.alertSymbol == sym || config.NormalizeSymbol(a.alertSymbol) == config.NormalizeSymbol(sym) {
+		a.cancelAlertEditor()
 	}
 	a.syncSnapshotOrder()
 	a.ensureSelection()
@@ -237,20 +299,49 @@ func (a *App) toggleSymbol() {
 		a.symbolHint = "Enter a symbol to add or remove"
 		return
 	}
+	if !config.ValidSymbol(sym) {
+		a.symbolHint = "Invalid symbol: " + sym
+		return
+	}
 	if a.store == nil {
 		a.symbolHint = "Preferences unavailable"
 		return
 	}
-	added := false
-	if err := a.store.Update(func(c *config.Config) { added = c.Toggle(sym) }); err != nil {
+	var added, removed, sole, full bool
+	if err := a.store.Update(func(c *config.Config) {
+		inList := c.Contains(sym)
+		added, removed = c.ToggleResult(sym)
+		if !added && !removed {
+			if inList && len(c.Watchlist) <= 1 {
+				sole = true
+			} else if !inList && len(c.Watchlist) >= config.MaxWatchlistSymbols {
+				full = true
+			}
+		}
+	}); err != nil {
 		a.symbolHint = "Could not save preferences"
 		return
 	}
-	if added {
+	switch {
+	case added:
 		a.symbolHint = "Added " + sym + " — fetching now"
 		a.selectSymbol(sym)
-	} else {
+	case removed:
 		a.symbolHint = "Removed " + sym
+		a.syncSnapshotOrder()
+		a.hoverIdx = -1
+		if a.alertSymbol == sym || config.NormalizeSymbol(a.alertSymbol) == sym {
+			a.cancelAlertEditor()
+		}
+	case sole:
+		a.symbolHint = "Cannot remove the only symbol"
+		return
+	case full:
+		a.symbolHint = fmt.Sprintf("Watchlist full (max %d symbols)", config.MaxWatchlistSymbols)
+		return
+	default:
+		a.symbolHint = "Watchlist unchanged"
+		return
 	}
 	a.ensureSelection()
 	if a.engine != nil {

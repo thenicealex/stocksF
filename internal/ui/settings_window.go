@@ -18,10 +18,11 @@ const (
 // settingsWindow is the data-only state of the standalone Settings window.
 // Like the rest of App it never holds a *mui.Context or Element.
 type settingsWindow struct {
-	win      *mygo.Window
-	quitting bool
-	opens    int // OpenSettings calls (headless tests count them)
-	hides    int // hideSettings calls
+	win         *mygo.Window
+	quitting    bool
+	opens       int // OpenSettings calls (headless tests count them)
+	hides       int // hideSettings calls
+	invalidates int // invalidateSettings calls (headless tests count them)
 
 	section      int
 	filter       string
@@ -108,6 +109,7 @@ func (a *App) createSettingsWindow() {
 // hideSettings hides the window without destroying it.
 func (a *App) hideSettings() {
 	a.sw.hides++
+	a.sw.proxyFocused = false
 	a.cancelRecording()
 	if a.sw.win != nil {
 		a.sw.win.Hide()
@@ -116,6 +118,10 @@ func (a *App) hideSettings() {
 
 // invalidateSettings repaints the window when it exists.
 func (a *App) invalidateSettings() {
+	a.sw.invalidates++
+	if a.onInvalidateSettingsFn != nil {
+		a.onInvalidateSettingsFn()
+	}
 	if a.sw.win != nil {
 		a.sw.win.Invalidate()
 	}
@@ -198,8 +204,12 @@ func (a *App) settingsContent(c *mui.Context, ds DesignTokens) {
 				Hover:      ds.TextPrimary.Alpha(0.5),
 			}).Children(func() {
 			if a.sw.filter != "" {
+				a.sw.proxyFocused = false
 				a.settingsResults(c, ds)
 			} else {
+				if a.sw.section != secNetwork {
+					a.sw.proxyFocused = false
+				}
 				switch a.sw.section {
 				case secMenuBar:
 					a.menuBarSection(c, ds)

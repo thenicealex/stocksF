@@ -228,7 +228,7 @@ func (a *App) networkSection(c *mui.Context, ds DesignTokens) {
 				a.sw.pendingProxyCommit = true
 				c.Invalidate()
 			}
-			a.sw.proxyFocused = focused
+			a.sw.proxyFocused = focused && custom
 		})
 		if a.sw.proxyErr != "" {
 			mui.Row(c.Key("proxyErr")).Padding(0, 14).Children(func() {

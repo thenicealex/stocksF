@@ -127,6 +127,13 @@ func TestParseAmount(t *testing.T) {
 		{"-1", 0, false},
 		{"abc", 0, false},
 		{"1e999", 0, false},
+		{"NaN", 0, false},
+		{"nan", 0, false},
+		{"Inf", 0, false},
+		{"+Inf", 0, false},
+		{"-Inf", 0, false},
+		{"Infinity", 0, false},
+		{"infinity", 0, false},
 	}
 	for _, tc := range cases {
 		got, ok := parseAmount(tc.in)

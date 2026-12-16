@@ -129,23 +129,42 @@ func (a *App) rotationChanged() {
 	a.syncLinuxTrayMenu()
 }
 
-// launchAtLoginChanged persists the switch and registers/unregisters the
-// login item. Everything run-loop-dependent is gated by a.ready.
+func (a *App) setOpenAtLogin(open bool) error {
+	if a.setOpenAtLoginFn != nil {
+		return a.setOpenAtLoginFn(open)
+	}
+	return mygo.App.SetOpenAtLogin(open)
+}
+
+// launchAtLoginChanged registers/unregisters the login item before persisting
+// the switch. Everything run-loop-dependent is gated by a.ready.
 func (a *App) launchAtLoginChanged() {
 	value := a.launchAtLogin
+	if a.isReady() {
+		if err := a.setOpenAtLogin(value); err != nil {
+			prev := !value
+			if a.store != nil {
+				prev = a.store.Config().LaunchAtLogin
+			}
+			a.launchAtLogin = prev
+			a.settingsStatus = "Login item unavailable: " + shortError(err.Error())
+			a.invalidateSettings()
+			return
+		}
+	}
 	if a.store != nil {
-		_ = a.store.Update(func(c *config.Config) { c.LaunchAtLogin = value })
+		if err := a.store.Update(func(c *config.Config) { c.LaunchAtLogin = value }); err != nil {
+			a.settingsStatus = "Could not save login item preference"
+			a.invalidateSettings()
+			return
+		}
 	}
-	if !a.isReady() {
-		return
-	}
-	if err := mygo.App.SetOpenAtLogin(value); err != nil {
-		a.footerStatus = "Login item unavailable: " + shortError(err.Error())
-	} else if value {
-		a.footerStatus = "Starts at login"
+	if value {
+		a.settingsStatus = "Starts at login"
 	} else {
-		a.footerStatus = "Login item off"
+		a.settingsStatus = "Login item off"
 	}
+	a.invalidateSettings()
 	a.invalidatePanel()
 	a.syncLinuxTrayMenu()
 }
@@ -187,11 +206,18 @@ func (a *App) syncLinuxTrayMenu() {
 	a.tray.SetMenu(a.trayMenu)
 }
 
+func (a *App) flashDuration() time.Duration {
+	if a.flashDelay > 0 {
+		return a.flashDelay
+	}
+	return trayFlashTime
+}
+
 // flashOnQuotes compares the displayed ticker's price with the previous
 // snapshot: a short-lived ▲/▼ in the fixed-width title, plus a green/red
 // dot icon. Both are cleared by a cancellable timer.
 func (a *App) flashOnQuotes(previous market.Snapshot) {
-	if a.tray == nil || !a.isReady() {
+	if !a.hasTray() || !a.isReady() {
 		return
 	}
 	shown := a.traySymbol()
@@ -209,12 +235,14 @@ func (a *App) flashOnQuotes(previous market.Snapshot) {
 	if a.flashTimer != nil {
 		a.flashTimer.Stop()
 	}
-	a.flashTimer = time.AfterFunc(trayFlashTime, func() {
+	a.flashGen++
+	gen := a.flashGen
+	a.flashTimer = time.AfterFunc(a.flashDuration(), func() {
 		if !a.isReady() {
 			return
 		}
-		mygo.RunOnMain(func() {
-			if a.tray == nil || !a.isReady() {
+		a.runOnMain(func() {
+			if !a.hasTray() || !a.isReady() || gen != a.flashGen {
 				return
 			}
 			a.flashDir = 0
@@ -244,6 +272,23 @@ func (a *App) setTrayIconFor(q market.Quote, hasQuote bool, dir int) {
 	_ = a.tray.SetIcon(trayStatusIconPNG(status, a.tray.Dark()), false)
 }
 
+func (a *App) registerHotkey(accel string) error {
+	opts := mygo.GlobalShortcutOptions{Description: "Toggle stocksF flyout"}
+	cb := func() { a.toggle() }
+	if a.hotkeyRegisterFn != nil {
+		return a.hotkeyRegisterFn(accel, opts, cb)
+	}
+	return mygo.GlobalShortcut.RegisterWith(accel, opts, cb)
+}
+
+func (a *App) unregisterHotkey(accel string) {
+	if a.hotkeyUnregisterFn != nil {
+		a.hotkeyUnregisterFn(accel)
+		return
+	}
+	mygo.GlobalShortcut.Unregister(accel)
+}
+
 // applyGlobalHotkey registers or disables the macOS global toggle shortcut.
 // Headless runs (a.ready == false) validate the accelerator without touching
 // mygo.GlobalShortcut.
@@ -255,18 +300,23 @@ func (a *App) applyGlobalHotkey(raw string) error {
 	if !a.isReady() {
 		return nil
 	}
-	if a.registeredHotkey != "" && a.registeredHotkey != norm {
-		mygo.GlobalShortcut.Unregister(a.registeredHotkey)
-		a.registeredHotkey = ""
-	}
-	if norm == "" || a.registeredHotkey == norm {
+	prev := a.registeredHotkey
+	if prev == norm {
 		return nil
 	}
-	if err := mygo.GlobalShortcut.RegisterWith(norm, mygo.GlobalShortcutOptions{
-		Description: "Toggle stocksF flyout",
-	}, func() {
-		a.toggle()
-	}); err != nil {
+	if prev != "" {
+		a.unregisterHotkey(prev)
+		a.registeredHotkey = ""
+	}
+	if norm == "" {
+		return nil
+	}
+	if err := a.registerHotkey(norm); err != nil {
+		if prev != "" {
+			if reErr := a.registerHotkey(prev); reErr == nil {
+				a.registeredHotkey = prev
+			}
+		}
 		return err
 	}
 	a.registeredHotkey = norm
@@ -275,7 +325,7 @@ func (a *App) applyGlobalHotkey(raw string) error {
 
 func (a *App) clearGlobalHotkey() {
 	if a.isReady() && a.registeredHotkey != "" {
-		mygo.GlobalShortcut.Unregister(a.registeredHotkey)
+		a.unregisterHotkey(a.registeredHotkey)
 	}
 	a.registeredHotkey = ""
 }
