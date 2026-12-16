@@ -34,7 +34,31 @@ right-click menu.
 
 ## Features
 
-**v0.4 — real-time efficiency, layout balance & v1.0 release readiness**
+**v0.5 — standalone settings, crypto perpetuals & polish**
+
+- **Standalone Settings window** (`⌘,` or tray right-click ▸ `Settings`): a
+  single-instance `660×470` floating-sidebar dual-pane window in the Obsidian
+  Liquid Glass style with `General` (launch at login, live hotkey recorder,
+  refresh interval, smart power), `Menu Bar` (live preview, tray format, ticker
+  rotation, `Green Up` / `Red Up` color convention), `Network` (system / custom
+  / direct proxy with a latency `Test` probe, WebSocket streaming toggle) and
+  `Data` (price alerts management, disk cache summary/clear, JSON backup) tabs.
+  Every change saves instantly; the window hides on close and never dismisses on
+  focus loss. The tray's right-click menu is streamlined to `Refresh Now`,
+  `Settings` and `Quit stocksF`.
+- **Theme switcher & color convention**: Mini Sliding Capsule (`Auto` / `Light`
+  / `Dark`) in the popover header synced across native windows, plus `Green Up`
+  / `Red Up` (CN/JP) financial color semantics.
+- **Crypto perpetual futures (`.P`)**: tracks perpetual contracts such as
+  `BTCUSDT.P`, `ETHUSDT.P`, `SOLUSDT.P`, `BNBUSDT.P`, `XRPUSDT.P`, and
+  `DOGEUSDT.P` with live Binance Futures WebSocket streaming and automatic
+  Binance Futures → OKX Futures REST fallback.
+- **CI/CD & release readiness**: GitHub Actions CI (`ci.yml` running `gofmt`,
+  `mygo vet`, and `-race` tests on `macos-latest`) and tag-triggered universal
+  `.dmg` GitHub Releases (`release.yml` with `mygo.json` version verification
+  and `SHA256SUMS.txt`).
+
+**v0.4 — real-time efficiency, layout balance & universal packaging**
 
 - **Hybrid Binance WebSocket + smart polling**: streams live `*USDT` crypto
   updates over Binance's public WebSocket mirror (`data-stream.binance.vision`,
@@ -56,15 +80,6 @@ right-click menu.
   `⌘F` / `/` search focus, `⌘C` copy formatted quote, `⌘R` refresh, `⌘,` open
   Settings, `Enter` to open Yahoo Finance / TradingView, `Esc` layered
   dismissal, and JSON backup Export/Import in Settings ▸ Data.
-- **Standalone Settings window** (`⌘,` or tray right-click ▸ `Settings`): a
-  single-instance `660×470` floating-sidebar dual-pane window in the Obsidian
-  Liquid Glass style with `General` (launch at login, hotkey recorder, refresh
-  interval, smart power), `Menu Bar` (live preview, tray format, ticker
-  rotation, `Green Up` / `Red Up` color convention), `Network` (system /
-  custom / direct proxy with a latency `Test`, WebSocket streaming toggle) and
-  `Data` (price alerts, cache, backup) tabs. Every change saves instantly; the
-  window hides on close and never dismisses on focus loss. The tray's
-  right-click menu is just `Refresh Now`, `Settings` and `Quit stocksF`.
 - **macOS universal packaging**: custom minimalist app icon (`icon.png` /
   `icon.icns`), monochrome template menu bar icon, `Makefile`, and
   `scripts/release.sh` building and verifying a universal (`arm64` + `x86_64`)
@@ -159,7 +174,7 @@ internal/market/           feeds, snapshots, search, session, FX math
   providers.go             QuoteProvider interface & daily history cache helpers
   provider_equity.go       Yahoo & Stooq equity/index/commodity providers
   provider_fx.go           Frankfurter & ExchangeRate FX providers
-  provider_crypto.go       Binance spot/futures & CoinGecko crypto providers
+  provider_crypto.go       Binance spot/futures, OKX futures & CoinGecko providers
   chain.go                 ordered fallback, retries, singleflight dedup
   crumb.go                 opt-in lazy Yahoo cookie/crumb manager
   cache.go                 last-known-good snapshot on disk (os.UserCacheDir)
@@ -173,7 +188,7 @@ internal/market/           feeds, snapshots, search, session, FX math
   engine_settings.go       smart power, WebSocket toggle, network latency probe
 internal/ui/               native tray, flyout, charts, converter, settings
   app.go                   Tray, NewFlyout, lifecycle, main-thread marshalling
-  app_actions.go           selection, watchlist, search, alert & hotkey actions
+  app_actions.go           selection, watchlist, filter, converter & view helpers
   view.go                  popover root layout, detail chart, shared badges
   view_topbar.go           header bar, search input, theme capsule, category filters
   view_watchlist.go        scrollable watchlist rows, sparklines, hover actions
@@ -183,7 +198,7 @@ internal/ui/               native tray, flyout, charts, converter, settings
   motion.go                standardized spring and animation timing tokens
   icons.go                 SF Symbols + embedded SVG icon helpers
   diagnostics.go           clickable error counter + inline diagnostics panel
-  settings.go              tray format, hotkey, proxy/backup/alert settings actions
+  settings.go              tray format, hotkey, proxy & config backup actions
   settings_window.go       standalone Settings window lifecycle & routing
   settings_sections.go     General, Menu Bar, Network, Data settings tabs
   settings_logic.go        settings controls, hotkey recorder, network test, backup
@@ -204,7 +219,8 @@ main thread and never stores `ui.Context` / `ui.Element` in app state.
 |---|---|---|
 | Stocks / indices / commodities | Yahoo v8 chart (query1→query2) | Stooq CSV (currently gated by a JS proof-of-work challenge) |
 | Forex | Yahoo `=X` / Frankfurter `/v1/latest` + `/v1/{start}..` | `open.er-api.com/v6/latest/USD` (price only) |
-| Crypto | `data-api.binance.vision` klines | CoinGecko `market_chart` / `simple/price` |
+| Crypto spot | `data-api.binance.vision` klines & WS | CoinGecko `market_chart` / `simple/price` |
+| Crypto perpetuals (`.P`) | `fapi.binance.com` klines & WS | `okx.com` swap candles |
 | Symbol search | Yahoo v1 search (query1→query2) | local catalog (`LocalSearch`) |
 
 One `range=1mo&interval=1h` request per instrument supplies the quote, the
@@ -255,16 +271,17 @@ the footer `⚙` panel; `Normalize()` clears `proxyUrl` unless the mode is
 
 ## Tests
 
-127 unit tests (config persistence / alerts / ordering, classification,
+216 unit tests (config persistence / alerts / ordering / backup, classification,
 series normalization, bidirectional FX + crypto conversion, concurrent
 refresh, stale/offline fallback, response parsing, retry/host fallback,
 session derivation, symbol search + offline fallback, escalating throttle
 backoff, proxy parsing / exceptions / modes, provider chain + singleflight
-dedup, disk-cache round trips and stale badging, diagnostics, fiat/crypto
-formatting, and headless `ui.NewTester` views covering crosshair,
-autocomplete, reorder, alerts, rotation, login, diagnostics panel, proxy
-settings and dark theme). `go test -race ./...` and `go tool mygo vet .`
-are clean.
+dedup, crypto spot & perpetual futures feeds + WebSocket framing, disk-cache
+round trips and stale badging, diagnostics, fiat/crypto formatting, and
+headless `ui.NewTester` views covering crosshair, autocomplete, reorder,
+alerts, rotation, login, diagnostics panel, standalone settings window, theme
+switcher and dark theme). `go test -race ./...` and `go tool mygo vet .` are
+clean.
 
 Opt-in live smoke tests (skipped by default so the unit suite never needs
 the network):
@@ -303,4 +320,4 @@ transitions. An NSPopover is not exposed as an AX window, so the diagnostics
 panel's click-to-open behavior was verified with `ui.NewTester`, not an
 AppleScript click. Launch at Login should be enabled from a release build
 rather than the ad-hoc-signed dev bundle, whose identifier is
-`com.example.stocksf.dev`.
+`com.thenicealex.stocksf.dev`.
