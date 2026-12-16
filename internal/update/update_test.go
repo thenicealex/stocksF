@@ -703,3 +703,11 @@ func TestParseSHA256SumsHandlesSpacesInFilename(t *testing.T) {
 		t.Fatalf("expected malformed SHA-256 error, got %v", err)
 	}
 }
+
+func TestDefaultOpenDMGReturnsErrorOnMissingFile(t *testing.T) {
+	missingDMG := filepath.Join(t.TempDir(), "does-not-exist.dmg")
+	err := defaultOpenDMG(missingDMG)
+	if err == nil {
+		t.Fatalf("expected error from defaultOpenDMG(%q), got nil", missingDMG)
+	}
+}
