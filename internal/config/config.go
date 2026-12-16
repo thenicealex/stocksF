@@ -300,8 +300,11 @@ func (c *Config) Normalize() {
 		c.ProxyMode = ProxySystem
 	}
 	c.ProxyURL = strings.TrimSpace(c.ProxyURL)
-	if c.ProxyMode != ProxyCustom || !validProxyURL(c.ProxyURL) {
+	if c.ProxyMode != ProxyCustom {
 		c.ProxyURL = ""
+	} else if !validProxyURL(c.ProxyURL) {
+		c.ProxyURL = ""
+		c.ProxyMode = ProxySystem
 	}
 	switch strings.ToLower(strings.TrimSpace(c.TrayFormat)) {
 	case TrayCompact:
@@ -517,14 +520,50 @@ func (c *Config) Remove(symbol string) bool {
 	return false
 }
 
+// NormalizeSymbol trims whitespace and upper-cases a market ticker symbol.
+func NormalizeSymbol(symbol string) string {
+	return strings.ToUpper(strings.TrimSpace(symbol))
+}
+
+// Contains reports whether symbol is currently in the watchlist.
+func (c Config) Contains(symbol string) bool {
+	symbol = NormalizeSymbol(symbol)
+	if symbol == "" {
+		return false
+	}
+	for _, s := range c.Watchlist {
+		if s == symbol {
+			return true
+		}
+	}
+	return false
+}
+
+// ToggleResult adds a missing symbol or removes an existing one, reporting
+// whether the watchlist changed via addition or removal. If both are false,
+// the toggle was rejected (for example, removing the sole remaining symbol,
+// an invalid symbol, or a full watchlist).
+func (c *Config) ToggleResult(symbol string) (added, removed bool) {
+	if c.Add(symbol) {
+		return true, false
+	}
+	if c.Remove(symbol) {
+		return false, true
+	}
+	return false, false
+}
+
 // Toggle adds a missing symbol or removes an existing one. It returns true
 // when the symbol ended up in the watchlist.
 func (c *Config) Toggle(symbol string) bool {
-	if c.Add(symbol) {
+	added, removed := c.ToggleResult(symbol)
+	if added {
 		return true
 	}
-	c.Remove(symbol)
-	return false
+	if removed {
+		return false
+	}
+	return c.Contains(symbol)
 }
 
 // MoveSymbol reorders the watchlist by delta positions (-1 up, +1 down).
@@ -791,6 +830,10 @@ func writeFileAtomic(path string, data []byte) (retErr error) {
 		_ = f.Close()
 		return err
 	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
 	if err := f.Close(); err != nil {
 		return err
 	}
@@ -801,6 +844,12 @@ func clone(c Config) Config {
 	out := c
 	out.Watchlist = append([]string(nil), c.Watchlist...)
 	out.Alerts = append([]Alert(nil), c.Alerts...)
+	if c.SmartPower != nil {
+		out.SmartPower = boolPtr(*c.SmartPower)
+	}
+	if c.WSEnabled != nil {
+		out.WSEnabled = boolPtr(*c.WSEnabled)
+	}
 	return out
 }
 

@@ -3,6 +3,13 @@
   "identifier": "com.thenicealex.stocksf",
   "version": "0.1.1",
   "out": "build",
+  "resourcesExclude": [
+    "icon-source.png",
+    "icon.png",
+    "icon.icns",
+    "menubar-template.png",
+    "menubar-template@2x.png"
+  ],
   "macos": {
     "minimumSystemVersion": "12.0",
     "infoPlist": {

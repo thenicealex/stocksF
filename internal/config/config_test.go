@@ -2,9 +2,12 @@ package config
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
+	"sync"
 	"testing"
 )
 
@@ -304,5 +307,191 @@ func TestV04TrayFormatHotkeyAndImportExport(t *testing.T) {
 	}
 	if !reflect.DeepEqual(dst.Config(), beforeFail) {
 		t.Fatalf("failed import mutated store: %+v", dst.Config())
+	}
+}
+
+func TestCloneDeepCopiesBoolPointersAndFailedImportDoesNotMutateStore(t *testing.T) {
+	orig := Default()
+	orig.SetSmartPower(true)
+	orig.SetWSEnabled(true)
+
+	cp := clone(orig)
+	if cp.SmartPower == orig.SmartPower || cp.WSEnabled == orig.WSEnabled {
+		t.Fatal("clone must deep-copy SmartPower and WSEnabled pointers")
+	}
+	*cp.SmartPower = false
+	*cp.WSEnabled = false
+	if !orig.SmartPowerEnabled() || !orig.WSEnabledOrDefault() {
+		t.Fatal("mutating cloned *bool fields mutated original Config")
+	}
+
+	s, err := OpenAt(filepath.Join(t.TempDir(), "config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !s.Config().SmartPowerEnabled() || !s.Config().WSEnabledOrDefault() {
+		t.Fatal("expected defaults SmartPower=true, WSEnabled=true")
+	}
+
+	// Regression for H6: payload flips smartPower/wsEnabled to false before
+	// failing validation on invalid custom proxyUrl. Store must remain untouched.
+	badPayload := []byte(`{"smartPower":false,"wsEnabled":false,"proxyMode":"custom","proxyUrl":"ftp://bad"}`)
+	if err := s.ImportJSON(badPayload); err == nil {
+		t.Fatal("expected ImportJSON with invalid custom proxyUrl to fail")
+	}
+	got := s.Config()
+	if !got.SmartPowerEnabled() || !got.WSEnabledOrDefault() {
+		t.Fatalf("failed ImportJSON mutated *bool fields in store: smartPower=%v wsEnabled=%v",
+			got.SmartPowerEnabled(), got.WSEnabledOrDefault())
+	}
+
+	// Concurrent readers + writers exercising cloned *bool pointers under -race.
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(2)
+		go func(i int) {
+			defer wg.Done()
+			_ = s.Update(func(c *Config) {
+				c.SetSmartPower(i%2 == 0)
+				c.SetWSEnabled(i%2 == 1)
+			})
+		}(i)
+		go func() {
+			defer wg.Done()
+			cfg := s.Config()
+			_ = cfg.SmartPowerEnabled()
+			_ = cfg.WSEnabledOrDefault()
+			if cfg.SmartPower != nil {
+				*cfg.SmartPower = !*cfg.SmartPower
+			}
+			if cfg.WSEnabled != nil {
+				*cfg.WSEnabled = !*cfg.WSEnabled
+			}
+		}()
+	}
+	wg.Wait()
+}
+
+func TestNormalizeResetsInvalidCustomProxyAndExportRoundTrips(t *testing.T) {
+	for _, rawURL := range []string{"", "   ", "ftp://bad:1234", "not-a-url", "http://"} {
+		c := Default()
+		c.ProxyMode = ProxyCustom
+		c.ProxyURL = rawURL
+		c.Normalize()
+		if c.ProxyMode != ProxySystem || c.ProxyURL != "" {
+			t.Errorf("Normalize(ProxyCustom, %q) = (mode=%q, url=%q), want (%q, %q)",
+				rawURL, c.ProxyMode, c.ProxyURL, ProxySystem, "")
+		}
+
+		// ExportJSON -> ParseImportJSON must round-trip cleanly even if source had
+		// an invalid/empty custom proxy before export.
+		dirty := Default()
+		dirty.ProxyMode = ProxyCustom
+		dirty.ProxyURL = rawURL
+		exported, err := dirty.ExportJSON()
+		if err != nil {
+			t.Fatalf("ExportJSON(%q): %v", rawURL, err)
+		}
+		imported, err := ParseImportJSON(Default(), exported)
+		if err != nil {
+			t.Fatalf("ParseImportJSON(ExportJSON(%q)) failed: %v", rawURL, err)
+		}
+		if imported.ProxyMode != ProxySystem || imported.ProxyURL != "" {
+			t.Fatalf("round-trip(%q) = (mode=%q, url=%q), want (%q, %q)",
+				rawURL, imported.ProxyMode, imported.ProxyURL, ProxySystem, "")
+		}
+	}
+
+	// Valid custom proxy must be preserved.
+	valid := Default()
+	valid.ProxyMode = ProxyCustom
+	valid.ProxyURL = "http://127.0.0.1:7890"
+	valid.Normalize()
+	if valid.ProxyMode != ProxyCustom || valid.ProxyURL != "http://127.0.0.1:7890" {
+		t.Fatalf("valid custom proxy was altered: mode=%q url=%q", valid.ProxyMode, valid.ProxyURL)
+	}
+}
+
+func TestWriteFileAtomicSyncsAndCleansTempOnFailure(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "config.json")
+	payload := []byte(`{"ok":true}` + "\n")
+	if err := writeFileAtomic(target, payload); err != nil {
+		t.Fatalf("writeFileAtomic: %v", err)
+	}
+	got, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	if string(got) != string(payload) {
+		t.Fatalf("content = %q, want %q", got, payload)
+	}
+
+	// Force os.Rename failure by targeting a non-empty directory; temp file must be cleaned up.
+	dirTarget := filepath.Join(dir, "blocked-dir")
+	if err := os.MkdirAll(filepath.Join(dirTarget, "child"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFileAtomic(dirTarget, payload); err == nil {
+		t.Fatal("expected writeFileAtomic onto non-empty directory to fail")
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ent := range entries {
+		if strings.HasSuffix(ent.Name(), ".tmp") {
+			t.Fatalf("leftover temp file after failure: %s", ent.Name())
+		}
+	}
+}
+
+func TestToggleAndToggleResultEdgeCases(t *testing.T) {
+	// Normal add and remove via ToggleResult.
+	c := Default()
+	if added, removed := c.ToggleResult(" tsla "); !added || removed || !c.Contains("TSLA") {
+		t.Fatalf("ToggleResult add = (%v, %v), contains=%v", added, removed, c.Contains("TSLA"))
+	}
+	if added, removed := c.ToggleResult("TSLA"); added || !removed || c.Contains("TSLA") {
+		t.Fatalf("ToggleResult remove = (%v, %v), contains=%v", added, removed, c.Contains("TSLA"))
+	}
+
+	// Sole remaining symbol: Remove refuses, Toggle must return true (still in watchlist),
+	// ToggleResult must return (false, false).
+	solo := Default()
+	solo.Watchlist = []string{"AAPL"}
+	solo.Pinned = "AAPL"
+	if !solo.Toggle("aapl") {
+		t.Fatal("Toggle on sole remaining symbol must return true because it stays in watchlist")
+	}
+	if !reflect.DeepEqual(solo.Watchlist, []string{"AAPL"}) {
+		t.Fatalf("sole symbol watchlist mutated: %v", solo.Watchlist)
+	}
+	if added, removed := solo.ToggleResult("AAPL"); added || removed {
+		t.Fatalf("ToggleResult on sole symbol = (%v, %v), want (false, false)", added, removed)
+	}
+
+	// Invalid symbols: Toggle must return false, ToggleResult (false, false).
+	for _, bad := range []string{"", "   ", "BAD&QUERY=1", "TOO_LONG_SYMBOL_EXCEEDING_24_CHARS"} {
+		if solo.Toggle(bad) {
+			t.Errorf("Toggle(%q) = true, want false", bad)
+		}
+		if added, removed := solo.ToggleResult(bad); added || removed {
+			t.Errorf("ToggleResult(%q) = (%v, %v), want (false, false)", bad, added, removed)
+		}
+	}
+
+	// Full watchlist: adding a new valid symbol is rejected; Toggle returns false,
+	// ToggleResult returns (false, false).
+	full := Default()
+	full.Watchlist = make([]string, 0, MaxWatchlistSymbols)
+	for i := 0; i < MaxWatchlistSymbols; i++ {
+		full.Watchlist = append(full.Watchlist, fmt.Sprintf("S%03d", i))
+	}
+	if full.Toggle("NEWONE") {
+		t.Fatal("Toggle on full watchlist for absent symbol must return false")
+	}
+	if added, removed := full.ToggleResult("NEWONE"); added || removed {
+		t.Fatalf("ToggleResult on full watchlist = (%v, %v), want (false, false)", added, removed)
 	}
 }

@@ -13,7 +13,12 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     --sign)
-      SIGN_IDENTITY="${2:-}"
+      if [[ $# -lt 2 || -z "$2" || "$2" == -* ]]; then
+        echo "ERROR: --sign requires a non-empty signing identity argument" >&2
+        echo "Usage: $0 [--skip-tests] [--sign <identity>]" >&2
+        exit 1
+      fi
+      SIGN_IDENTITY="$2"
       shift 2
       ;;
     *)
@@ -49,7 +54,7 @@ OUT_DIR="build/darwin-universal"
 APP_BUNDLE="$OUT_DIR/stocksF.app"
 APP_BIN="$APP_BUNDLE/Contents/MacOS/stocksF"
 PLIST="$APP_BUNDLE/Contents/Info.plist"
-ICNS="$APP_BUNDLE/Contents/Resources/icon.icns"
+ICNS="$APP_BUNDLE/Contents/Resources/AppIcon.icns"
 
 echo "==> Verifying bundle artifacts..."
 
@@ -78,14 +83,43 @@ if [[ ! -s "$ICNS" ]]; then
 fi
 echo "    Bundle icon:   $ICNS ($(du -h "$ICNS" | awk '{print $1}'))"
 
-echo "    Codesign:      $(codesign --verify --deep --strict "$APP_BUNDLE" 2>&1 && echo 'OK' || echo 'FAILED')"
-codesign --verify --deep --strict "$APP_BUNDLE"
+ICON_FILE="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconFile' "$PLIST" 2>/dev/null || true)"
+echo "    Icon plist:    $ICON_FILE"
+if [[ "$ICON_FILE" != "AppIcon.icns" ]]; then
+  echo "ERROR: Info.plist CFBundleIconFile must be AppIcon.icns, got: $ICON_FILE" >&2
+  exit 1
+fi
 
-DMG_FILE="$(ls -t "$OUT_DIR"/stocksf-*.dmg 2>/dev/null | head -n 1 || true)"
-if [[ -z "$DMG_FILE" ]]; then
+EXPECTED_VERSION="$(python3 -c 'import json; print(json.load(open("mygo.json"))["version"])')"
+PLIST_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$PLIST" 2>/dev/null || true)"
+echo "    Version:       $PLIST_VERSION (expected $EXPECTED_VERSION)"
+if [[ "$PLIST_VERSION" != "$EXPECTED_VERSION" ]]; then
+  echo "ERROR: Info.plist CFBundleShortVersionString ($PLIST_VERSION) does not match mygo.json version ($EXPECTED_VERSION)" >&2
+  exit 1
+fi
+
+codesign --verify --deep --strict "$APP_BUNDLE"
+echo "    Codesign:      OK"
+if [[ -n "$SIGN_IDENTITY" && "$SIGN_IDENTITY" != "-" ]]; then
+  CODESIGN_INFO="$(codesign -dvv "$APP_BUNDLE" 2>&1)"
+  if [[ "$CODESIGN_INFO" != *"Authority="* ]]; then
+    echo "ERROR: expected signed bundle to contain Authority= in codesign -dvv output" >&2
+    exit 1
+  fi
+  echo "    Authority:     verified"
+fi
+
+DMG_FILE="$OUT_DIR/stocksf-${EXPECTED_VERSION}.dmg"
+if [[ ! -f "$DMG_FILE" ]]; then
+  DMG_FILE="$(ls -t "$OUT_DIR"/stocksf-*.dmg 2>/dev/null | head -n 1 || true)"
+fi
+if [[ -z "$DMG_FILE" || ! -f "$DMG_FILE" ]]; then
   echo "ERROR: expected packaged DMG in $OUT_DIR/stocksf-*.dmg" >&2
   exit 1
 fi
+
+echo "==> Verifying DMG integrity..."
+hdiutil verify "$DMG_FILE"
 
 BIN_SIZE="$(du -h "$APP_BIN" | awk '{print $1}')"
 APP_SIZE="$(du -sh "$APP_BUNDLE" | awk '{print $1}')"
