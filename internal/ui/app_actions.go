@@ -103,7 +103,18 @@ func (a *App) anyTextInputFocused(c *mui.Context) bool {
 
 func (a *App) rangeChanged() { a.hoverIdx = -1 }
 
+// BeginQuit marks an application-wide quit in progress so hide-on-close
+// windows (such as Settings) allow closing instead of vetoing termination.
+func (a *App) BeginQuit() {
+	a.sw.quitting = true
+}
+
 func (a *App) quit() {
+	a.BeginQuit()
+	if a.quitFn != nil {
+		a.quitFn()
+		return
+	}
 	if a.isReady() {
 		mygo.App.Quit()
 	}

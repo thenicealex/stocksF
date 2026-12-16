@@ -190,10 +190,11 @@ func (a *App) buildTrayMenu() *mygo.Menu {
 		},
 		mygo.Separator(),
 		{
-			ID:    "quit",
-			Label: "Quit stocksF",
-			Icon:  menuIconFor(IconPower),
-			Role:  mygo.RoleQuit,
+			ID:          "quit",
+			Label:       "Quit stocksF",
+			Accelerator: "CmdOrCtrl+Q",
+			Icon:        menuIconFor(IconPower),
+			Click:       func(*mygo.MenuItem, *mygo.Window) { a.quit() },
 		},
 	})
 }

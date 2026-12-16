@@ -81,6 +81,9 @@ func main() {
 	suspendOff := mygo.Power.OnSuspend(func() { engine.Suspend() })
 	resumeOff := mygo.Power.OnResume(func() { engine.Resume(ctx) })
 
+	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) {
+		app.BeginQuit()
+	})
 	mygo.App.OnWillQuit(func(*mygo.QuitEvent) {
 		suspendOff()
 		resumeOff()

@@ -104,6 +104,11 @@ func (a *App) createSettingsWindow() {
 		e.PreventDefault()
 		a.hideSettings()
 	})
+	w.OnClosed(func() {
+		if a.sw.win == w {
+			a.sw.win = nil
+		}
+	})
 }
 
 // hideSettings hides the window without destroying it.
