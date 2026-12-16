@@ -1,8 +1,9 @@
 //go:build ignore
 
-// gen_icons generates stocksF's minimalist macOS app icon (resources/icon.png,
-// resources/icon.icns) and monochrome menu bar template icons
-// (resources/menubar-template.png, resources/menubar-template@2x.png) in pure Go.
+// gen_icons generates stocksF's macOS app icon (resources/icon.png,
+// resources/icon.icns) from resources/icon-source.png and monochrome menu bar
+// template icons (resources/menubar-template.png, resources/menubar-template@2x.png)
+// in pure Go.
 package main
 
 import (
@@ -11,6 +12,7 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	_ "image/jpeg"
 	"image/png"
 	"math"
 	"os"
@@ -21,7 +23,11 @@ func main() {
 	if err := os.MkdirAll("resources", 0o755); err != nil {
 		fatal(err)
 	}
-	appImg := renderAppIcon(1024)
+	srcImg, err := loadImage(filepath.Join("resources", "icon-source.png"))
+	if err != nil {
+		fatal(err)
+	}
+	appImg := renderAppIconFromSource(srcImg, 1024)
 	pngBytes := encodePNG(appImg)
 	if err := os.WriteFile(filepath.Join("resources", "icon.png"), pngBytes, 0o644); err != nil {
 		fatal(err)
@@ -59,131 +65,198 @@ func encodePNG(img image.Image) []byte {
 	return buf.Bytes()
 }
 
-// renderAppIcon draws a minimalist macOS squircle icon with a subtle dark
-// slate gradient, crisp hairline reference ticks, and a rising emerald pulse
-// curve with soft area glow.
-func renderAppIcon(size int) *image.NRGBA {
+func loadImage(path string) (image.Image, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("open %s: %w", path, err)
+	}
+	defer f.Close()
+	img, _, err := image.Decode(f)
+	if err != nil {
+		return nil, fmt.Errorf("decode %s: %w", path, err)
+	}
+	return img, nil
+}
+
+// renderAppIconFromSource center-crops src to a square, resamples it into the
+// macOS standard padded icon tile with a continuous superellipse (n=5.0)
+// squircle mask, adds a subtle top glass rim highlight, and composites a soft
+// downward drop shadow.
+func renderAppIconFromSource(src image.Image, size int) *image.NRGBA {
+	square := centerCropSquareNRGBA(src)
 	img := image.NewNRGBA(image.Rect(0, 0, size, size))
+
 	s := float64(size)
 	pad := s * 0.095
 	w := s - 2*pad
-	rad := w * 0.225
+	halfW := w / 2.0
+	cx, cy := s/2.0, s/2.0
+	const squircleN = 5.0
+	const aaWidth = 1.25
 
-	// Normalized polyline vertices inside [0..1] x [0..1] of the icon tile.
-	pts := [][2]float64{
-		{0.18, 0.67},
-		{0.34, 0.54},
-		{0.47, 0.61},
-		{0.64, 0.40},
-		{0.82, 0.28},
-	}
-	absPts := make([][2]float64, len(pts))
-	for i, p := range pts {
-		absPts[i] = [2]float64{pad + p[0]*w, pad + p[1]*w}
-	}
-	strokeW := w * 0.044
-	nodeR := w * 0.056
+	shadowOffY := s * 0.012
+	shadowBlur := s * 0.028
+	const shadowMaxAlpha = 0.28
+
+	rimThinW := w * 0.0045
+	rimSoftW := w * 0.016
 
 	for y := 0; y < size; y++ {
+		py := float64(y) + 0.5
+		ty := clamp01((py - pad) / w)
+		topFade := math.Pow(clamp01(1.0-ty/0.62), 1.6)
+
 		for x := 0; x < size; x++ {
-			px, py := float64(x)+0.5, float64(y)+0.5
-			sdf := roundedRectSDF(px-s/2, py-s/2, w/2, w/2, rad)
-			if sdf > 1.5 {
+			px := float64(x) + 0.5
+
+			sdf := squircleSDF(px-cx, py-cy, halfW, squircleN)
+			cov := clamp01(0.5 - sdf/aaWidth)
+
+			shSDF := squircleSDF(px-cx, py-(cy+shadowOffY), halfW, squircleN)
+			var shA float64
+			if shSDF <= 0 {
+				shA = shadowMaxAlpha
+			} else {
+				ratio := shSDF / shadowBlur
+				if ratio < 3.5 {
+					shA = shadowMaxAlpha * math.Exp(-ratio*ratio)
+				}
+			}
+
+			if cov <= 0 && shA < 1.0/510.0 {
 				continue
 			}
-			// Smooth anti-aliased tile edge.
-			cov := clamp01(0.5 - sdf/1.5)
-			if cov <= 0 {
+
+			var fgR, fgG, fgB float64
+			if cov > 0 {
+				u := (px - pad) / w
+				v := (py - pad) / w
+				fgR, fgG, fgB = sampleBicubic(square, u, v)
+
+				// Subtle glass inner rim highlight along top-to-upper-sides bevel.
+				if sdf < 0 && topFade > 0 {
+					inDist := -sdf
+					var rim float64
+					if inDist < rimThinW {
+						// Crisp specular edge highlight.
+						edge := 1.0 - inDist/rimThinW
+						rim += edge * edge * 0.24 * topFade
+					}
+					if inDist < rimSoftW {
+						// Soft inner glass bevel sheen.
+						bevel := 1.0 - inDist/rimSoftW
+						rim += bevel * bevel * 0.06 * topFade
+					}
+					if rim > 0 {
+						rim = clamp01(rim)
+						fgR = lerp(fgR, 240, rim)
+						fgG = lerp(fgG, 248, rim)
+						fgB = lerp(fgB, 255, rim)
+					}
+				}
+			}
+
+			// Porter-Duff source-over: foreground squircle over black drop shadow.
+			outA := cov + shA*(1.0-cov)
+			if outA < 1.0/510.0 {
 				continue
 			}
-
-			// Vertical slate gradient background.
-			ty := clamp01((py - pad) / w)
-			r := lerp(26, 13, ty)
-			g := lerp(33, 18, ty)
-			b := lerp(46, 28, ty)
-
-			// Subtle top-left rim sheen.
-			if sdf > -w*0.012 && sdf < 0 {
-				rim := clamp01((1 - ty) * 0.22)
-				r = lerp(r, 255, rim)
-				g = lerp(g, 255, rim)
-				b = lerp(b, 255, rim)
-			}
-
-			// Subtle horizontal reference hairlines.
-			for _, gy := range []float64{0.34, 0.52, 0.70} {
-				hy := pad + gy*w
-				if math.Abs(py-hy) < s*0.002 && px > pad+w*0.14 && px < pad+w*0.86 {
-					r = lerp(r, 148, 0.14)
-					g = lerp(g, 163, 0.14)
-					b = lerp(b, 184, 0.14)
-				}
-			}
-
-			// Soft emerald area fill beneath the rising trendline.
-			if px >= absPts[0][0] && px <= absPts[len(absPts)-1][0] {
-				cy := polylineY(absPts, px)
-				baseY := pad + 0.78*w
-				if py >= cy && py <= baseY {
-					fade := 1 - clamp01((py-cy)/(baseY-cy))
-					alpha := fade * fade * 0.34
-					r = lerp(r, 16, alpha)
-					g = lerp(g, 185, alpha)
-					b = lerp(b, 129, alpha)
-				}
-			}
-
-			// Rising pulse curve stroke + soft glow.
-			dMin := math.Inf(1)
-			for i := 0; i < len(absPts)-1; i++ {
-				d := distSeg(px, py, absPts[i][0], absPts[i][1], absPts[i+1][0], absPts[i+1][1])
-				if d < dMin {
-					dMin = d
-				}
-			}
-			if dMin < strokeW*2.2 {
-				glow := clamp01(1-dMin/(strokeW*2.2)) * 0.28
-				r = lerp(r, 52, glow)
-				g = lerp(g, 211, glow)
-				b = lerp(b, 153, glow)
-			}
-			if dMin < strokeW+1.2 {
-				sc := clamp01((strokeW + 0.6 - dMin) / 1.4)
-				tx := clamp01((px - absPts[0][0]) / (absPts[len(absPts)-1][0] - absPts[0][0]))
-				lr := lerp(16, 110, tx)
-				lg := lerp(185, 231, tx)
-				lb := lerp(129, 183, tx)
-				r = lerp(r, lr, sc)
-				g = lerp(g, lg, sc)
-				b = lerp(b, lb, sc)
-			}
-
-			// Bright terminal peak node.
-			end := absPts[len(absPts)-1]
-			dn := math.Hypot(px-end[0], py-end[1])
-			if dn < nodeR*1.8 {
-				glow := clamp01(1-dn/(nodeR*1.8)) * 0.45
-				r = lerp(r, 110, glow)
-				g = lerp(g, 231, glow)
-				b = lerp(b, 183, glow)
-			}
-			if dn < nodeR+1.0 {
-				nc := clamp01((nodeR + 0.5 - dn) / 1.2)
-				r = lerp(r, 236, nc)
-				g = lerp(g, 253, nc)
-				b = lerp(b, 245, nc)
-			}
+			outR := (fgR * cov) / outA
+			outG := (fgG * cov) / outA
+			outB := (fgB * cov) / outA
 
 			img.SetNRGBA(x, y, color.NRGBA{
-				R: uint8(clamp01(r/255)*255 + 0.5),
-				G: uint8(clamp01(g/255)*255 + 0.5),
-				B: uint8(clamp01(b/255)*255 + 0.5),
-				A: uint8(cov*255 + 0.5),
+				R: uint8(clamp01(outR/255.0)*255.0 + 0.5),
+				G: uint8(clamp01(outG/255.0)*255.0 + 0.5),
+				B: uint8(clamp01(outB/255.0)*255.0 + 0.5),
+				A: uint8(clamp01(outA)*255.0 + 0.5),
 			})
 		}
 	}
 	return img
+}
+
+func centerCropSquareNRGBA(src image.Image) *image.NRGBA {
+	b := src.Bounds()
+	w, h := b.Dx(), b.Dy()
+	side := min(w, h)
+	x0 := b.Min.X + (w-side)/2
+	y0 := b.Min.Y + (h-side)/2
+
+	dst := image.NewNRGBA(image.Rect(0, 0, side, side))
+	for y := 0; y < side; y++ {
+		for x := 0; x < side; x++ {
+			c := color.NRGBAModel.Convert(src.At(x0+x, y0+y)).(color.NRGBA)
+			dst.SetNRGBA(x, y, c)
+		}
+	}
+	return dst
+}
+
+// sampleBicubic samples an RGB color from a square NRGBA image at normalized
+// coordinates (u, v) in [0, 1] using Catmull-Rom bicubic interpolation.
+func sampleBicubic(src *image.NRGBA, u, v float64) (float64, float64, float64) {
+	side := src.Bounds().Dx()
+	fx := u*float64(side) - 0.5
+	fy := v*float64(side) - 0.5
+	ix := int(math.Floor(fx))
+	iy := int(math.Floor(fy))
+	tx := fx - float64(ix)
+	ty := fy - float64(iy)
+
+	var wx, wy [4]float64
+	for i := 0; i < 4; i++ {
+		wx[i] = catmullRom(tx - float64(i-1))
+		wy[i] = catmullRom(ty - float64(i-1))
+	}
+
+	var r, g, b float64
+	for j := 0; j < 4; j++ {
+		sy := clampInt(iy+j-1, 0, side-1)
+		wyj := wy[j]
+		for i := 0; i < 4; i++ {
+			sx := clampInt(ix+i-1, 0, side-1)
+			weight := wx[i] * wyj
+			c := src.NRGBAAt(sx, sy)
+			r += float64(c.R) * weight
+			g += float64(c.G) * weight
+			b += float64(c.B) * weight
+		}
+	}
+	return clamp255(r), clamp255(g), clamp255(b)
+}
+
+func catmullRom(t float64) float64 {
+	t = math.Abs(t)
+	if t < 1.0 {
+		return (1.5*t-2.5)*t*t + 1.0
+	}
+	if t < 2.0 {
+		return ((-0.5*t+2.5)*t-4.0)*t + 2.0
+	}
+	return 0
+}
+
+// squircleSDF returns the gradient-normalized pixel-space signed distance to a
+// continuous superellipse |x/r|^n + |y/r|^n = 1 centered at the origin.
+func squircleSDF(x, y, r, n float64) float64 {
+	ux := math.Abs(x) / r
+	uy := math.Abs(y) / r
+	sum := math.Pow(ux, n) + math.Pow(uy, n)
+	if sum == 0 {
+		return -r
+	}
+	m := math.Pow(sum, 1.0/n)
+	if m < 1e-9 {
+		return -r
+	}
+	gx := math.Pow(ux/m, n-1.0)
+	gy := math.Pow(uy/m, n-1.0)
+	grad := math.Hypot(gx, gy)
+	if grad < 1e-9 {
+		return r * (m - 1.0)
+	}
+	return r * (m - 1.0) / grad
 }
 
 func renderTemplateIcon(size int) *image.NRGBA {
@@ -288,12 +361,6 @@ func resizeBox(src *image.NRGBA, size int) *image.NRGBA {
 	return dst
 }
 
-func roundedRectSDF(x, y, hx, hy, r float64) float64 {
-	qx := math.Abs(x) - (hx - r)
-	qy := math.Abs(y) - (hy - r)
-	return math.Hypot(max(qx, 0), max(qy, 0)) + min(max(qx, qy), 0) - r
-}
-
 func distSeg(px, py, ax, ay, bx, by float64) float64 {
 	vx, vy := bx-ax, by-ay
 	l2 := vx*vx + vy*vy
@@ -304,15 +371,7 @@ func distSeg(px, py, ax, ay, bx, by float64) float64 {
 	return math.Hypot(px-(ax+t*vx), py-(ay+t*vy))
 }
 
-func polylineY(pts [][2]float64, x float64) float64 {
-	for i := 0; i < len(pts)-1; i++ {
-		if x >= pts[i][0] && x <= pts[i+1][0] {
-			t := (x - pts[i][0]) / (pts[i+1][0] - pts[i][0])
-			return lerp(pts[i][1], pts[i+1][1], t)
-		}
-	}
-	return pts[len(pts)-1][1]
-}
-
 func lerp(a, b, t float64) float64 { return a + (b-a)*t }
 func clamp01(v float64) float64    { return max(0, min(1, v)) }
+func clamp255(v float64) float64   { return max(0, min(255, v)) }
+func clampInt(v, lo, hi int) int   { return max(lo, min(hi, v)) }
