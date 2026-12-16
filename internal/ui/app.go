@@ -168,13 +168,13 @@ type App struct {
 	trayState
 
 	// Standalone Settings window state & injectable hooks.
-	sw              settingsWindow
-	appVersion      string
-	appBundleID     string
-	exportPathFn    func() (string, error)
-	importPathFn    func() (string, error)
-	newTrayFn       func(mygo.TrayOptions) (*mygo.Tray, error)
-	probeFn         func(context.Context) market.NetworkProbeResult
+	sw                     settingsWindow
+	appVersion             string
+	appBundleID            string
+	exportPathFn           func() (string, error)
+	importPathFn           func() (string, error)
+	newTrayFn              func(mygo.TrayOptions) (*mygo.Tray, error)
+	probeFn                func(context.Context) market.NetworkProbeResult
 	updateCheckFn          func(context.Context, string) (update.CheckResult, error)
 	updateInstallFn        func(context.Context, update.Release, func(update.Progress)) (update.InstallOutcome, error)
 	quitFn                 func()
