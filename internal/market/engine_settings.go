@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 )
@@ -89,7 +90,7 @@ func probeURL(ctx context.Context, client *http.Client, rawURL string) (time.Dur
 	if err != nil {
 		return 0, err
 	}
-	req.Header.Set("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)")
+	setBrowserHeaders(req, strings.Contains(rawURL, "yahoo.com"))
 	start := time.Now()
 	resp, err := client.Do(req)
 	elapsed := time.Since(start)

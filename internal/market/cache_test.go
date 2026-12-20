@@ -2,6 +2,7 @@ package market
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -235,4 +236,57 @@ func (alwaysGood) Fetch(_ context.Context, sym string) (Quote, error) {
 	return buildQuote(sym, 100, 99, NewSeries([]Point{
 		{Time: now.Add(-time.Hour), Value: 99}, {Time: now, Value: 100},
 	}), now), nil
+}
+
+func TestPartialLiveRefreshClearsCachedFlag(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "quotes.json")
+	seed := Snapshot{
+		Updated: time.Now().Add(-time.Hour),
+		Quotes: []Quote{
+			{Symbol: "AAPL", Price: 190},
+			{Symbol: "DEAD", Price: 10},
+		},
+		BySymbol: map[string]Quote{
+			"AAPL": {Symbol: "AAPL", Price: 190},
+			"DEAD": {Symbol: "DEAD", Price: 10},
+		},
+	}
+	if err := SaveSnapshot(path, seed); err != nil {
+		t.Fatal(err)
+	}
+
+	e := New(time.Minute, &http.Client{})
+	e.SetSymbols([]string{"AAPL", "DEAD"})
+	if err := e.LoadCacheAt(path); err != nil {
+		t.Fatal(err)
+	}
+	if !e.Snapshot().Cached {
+		t.Fatal("loaded snapshot must be marked Cached")
+	}
+
+	e.SetFetcher(fetcherFunc(func(_ context.Context, sym string) (Quote, error) {
+		if sym == "DEAD" {
+			return Quote{}, errors.New("delisted")
+		}
+		now := time.Now()
+		return buildQuote(sym, 200, 195, NewSeries([]Point{
+			{Time: now.Add(-time.Hour), Value: 195},
+			{Time: now, Value: 200},
+		}), now), nil
+	}))
+	e.Refresh(context.Background())
+
+	snap := e.Snapshot()
+	if snap.Errors != 1 {
+		t.Fatalf("Errors = %d, want 1", snap.Errors)
+	}
+	if snap.Cached {
+		t.Fatal("snap.Cached must be cleared once at least one symbol fetches live")
+	}
+	if !snap.BySymbol["DEAD"].Stale {
+		t.Fatal("failing symbol must remain marked Stale")
+	}
+	if snap.BySymbol["AAPL"].Stale {
+		t.Fatal("live symbol must not be marked Stale")
+	}
 }

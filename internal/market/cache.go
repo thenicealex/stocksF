@@ -130,7 +130,9 @@ func (e *Engine) LoadCache() error {
 
 // LoadCacheAt is LoadCache with an explicit path (headless tests).
 func (e *Engine) LoadCacheAt(path string) error {
+	e.cacheMu.Lock()
 	s, err := LoadSnapshot(path)
+	e.cacheMu.Unlock()
 	if err != nil {
 		return err
 	}

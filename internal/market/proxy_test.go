@@ -341,3 +341,41 @@ func TestSystemProxyEnvAllProxyHTTPOnlyAndNoProxy(t *testing.T) {
 		t.Fatalf("HTTP with HTTP_PROXY-only should honor HTTP_PROXY, got %v, %v", u, pErr)
 	}
 }
+
+func TestParseSCUtilPortFallbackRequiresEnabledSameHost(t *testing.T) {
+	// Donor protocol disabled -> must not copy stale port.
+	disabledDonor := parseSCUtil(`<dictionary> {
+  HTTPEnable : 0
+  HTTPProxy : 127.0.0.1
+  HTTPPort : 7890
+  HTTPSEnable : 1
+  HTTPSProxy : 127.0.0.1
+}`)
+	if disabledDonor.https.port != "" {
+		t.Fatalf("HTTPS must not inherit port from disabled HTTP donor, got %q", disabledDonor.https.port)
+	}
+
+	// Donor protocol enabled on a different host -> must not copy port.
+	diffHostDonor := parseSCUtil(`<dictionary> {
+  HTTPEnable : 1
+  HTTPProxy : proxy-a.local
+  HTTPPort : 7890
+  HTTPSEnable : 1
+  HTTPSProxy : proxy-b.local
+}`)
+	if diffHostDonor.https.port != "" {
+		t.Fatalf("HTTPS must not inherit port from different host, got %q", diffHostDonor.https.port)
+	}
+
+	// Donor protocol enabled on the same host (case-insensitive) -> copies port.
+	sameHost := parseSCUtil(`<dictionary> {
+  HTTPEnable : 1
+  HTTPProxy : PROXY.LOCAL
+  HTTPPort : 7890
+  HTTPSEnable : 1
+  HTTPSProxy : proxy.local
+}`)
+	if sameHost.https.port != "7890" {
+		t.Fatalf("HTTPS should inherit port from enabled same-host HTTP donor, got %q", sameHost.https.port)
+	}
+}

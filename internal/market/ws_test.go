@@ -430,3 +430,64 @@ func TestFuturesWSConnectedDoesNotSuppressSpotRESTFallback(t *testing.T) {
 		t.Fatalf("connected futures WS should skip redundant REST poll for BTCUSDT.P (calls=%d)", perpCalls)
 	}
 }
+
+func TestRunBinanceStreamInvalidEndpointWaitsForReload(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, br, err := upgradeTestWS(w, r)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		for {
+			if _, _, err := readClientFrame(br); err != nil {
+				return
+			}
+		}
+	}))
+	defer srv.Close()
+	validWS := "ws" + strings.TrimPrefix(srv.URL, "http") + "/stream"
+
+	e := New(time.Minute, &http.Client{})
+	e.SetSymbols([]string{"BTCUSDT"})
+	e.SetWSEndpoints([]string{"://bad-url"})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		e.runBinanceStream(ctx, false)
+	}()
+
+	// Give the goroutine time to hit the invalid URL and park on reloadCh.
+	time.Sleep(50 * time.Millisecond)
+	select {
+	case <-done:
+		t.Fatal("runBinanceStream exited permanently on invalid endpoint URL")
+	default:
+	}
+
+	// Updating to a valid endpoint signals wsReload and the goroutine connects.
+	e.SetWSEndpoints([]string{validWS})
+	deadline := time.Now().Add(2 * time.Second)
+	connected := false
+	for time.Now().Before(deadline) {
+		e.mu.RLock()
+		connected = e.wsConnected
+		e.mu.RUnlock()
+		if connected {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if !connected {
+		t.Fatal("runBinanceStream did not recover and connect after valid endpoint reload")
+	}
+
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("runBinanceStream did not exit on ctx cancel")
+	}
+}

@@ -408,7 +408,12 @@ func (e *Engine) runBinanceStream(ctx context.Context, futures bool) {
 		}
 		if err != nil {
 			e.setWSStateFor(futures, false, false)
-			return
+			select {
+			case <-ctx.Done():
+				return
+			case <-reloadCh:
+				continue
+			}
 		}
 
 		dialCtx, cancelDial := context.WithTimeout(ctx, 10*time.Second)
