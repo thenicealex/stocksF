@@ -208,12 +208,39 @@ func TestTrayTitleIsAlwaysFixedWidth(t *testing.T) {
 			t.Errorf("placeholder for %q is %d runes, want %d", sym, n, want)
 		}
 	}
-	if want != 28 {
+	if want != 30 {
 		t.Fatalf("unexpected tray width %d", want)
 	}
 	if got := formatTrayTitle(quotes[0]); !strings.Contains(got, "AAPL") ||
 		!strings.Contains(got, "232.50") || !strings.Contains(got, "+1.23%") {
 		t.Errorf("ticker missing symbol/price/change: %q", got)
+	}
+	for _, perp := range []market.Quote{
+		{Symbol: "BTCUSDT.P", Price: 96840, ChangePct: 1.25},
+		{Symbol: "TSLAUSDT.P", Price: 251.25, ChangePct: -0.50},
+	} {
+		title := formatTrayTitle(perp)
+		if !strings.Contains(title, perp.Symbol) {
+			t.Errorf("tray title %q truncated perp symbol %q", title, perp.Symbol)
+		}
+		if n := utf8.RuneCountInString(title); n != want {
+			t.Errorf("perp title %q has %d runes, want %d", title, n, want)
+		}
+	}
+}
+
+func TestWatchlistSubtitleStripsPerpetualSuffix(t *testing.T) {
+	if got := watchlistSubtitle("TSLAUSDT.P", "Tesla Perpetual"); got != "Tesla" {
+		t.Fatalf("watchlistSubtitle(TSLAUSDT.P) = %q, want %q", got, "Tesla")
+	}
+	if got := watchlistSubtitle("BTCUSDT.P", "Bitcoin perpetual"); got != "Bitcoin" {
+		t.Fatalf("watchlistSubtitle(BTCUSDT.P) = %q, want %q", got, "Bitcoin")
+	}
+	if got := watchlistSubtitle("AAPL", "Apple Perpetual"); got != "Apple Perpetual" {
+		t.Fatalf("non-perp subtitle unexpectedly stripped: %q", got)
+	}
+	if got := watchlistSubtitle("TSLAUSDT.P", "TSLAUSDT.P"); got != "" {
+		t.Fatalf("duplicate subtitle = %q, want empty", got)
 	}
 }
 

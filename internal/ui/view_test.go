@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -340,5 +341,57 @@ func TestViewDetailPerpFundingAndMark(t *testing.T) {
 	}
 	if !foundMark {
 		t.Errorf("perp detail view missing Mark 251.25; texts: %v", tt.Texts())
+	}
+	if !tt.HasText("PERP") {
+		t.Errorf("watchlist missing PERP badge for TSLAUSDT.P; texts: %v", tt.Texts())
+	}
+	if !tt.HasText(exchangeLabel(perp)) {
+		t.Errorf("detail header missing exchange label %q; texts: %v", exchangeLabel(perp), tt.Texts())
+	}
+}
+
+func TestFundingRateColor(t *testing.T) {
+	ds := tokens(nil)
+	if got := fundingRateColor(ds, 0.0001); got != ds.Positive {
+		t.Errorf("positive funding color = %v, want Positive %v", got, ds.Positive)
+	}
+	if got := fundingRateColor(ds, -0.0001); got != ds.Negative {
+		t.Errorf("negative funding color = %v, want Negative %v", got, ds.Negative)
+	}
+	for _, neutral := range []float64{0, 0.0000001, -0.0000001, math.NaN(), math.Inf(1), math.Inf(-1)} {
+		if got := fundingRateColor(ds, neutral); got != ds.TextSecondary {
+			t.Errorf("neutral funding(%v) color = %v, want TextSecondary %v", neutral, got, ds.TextSecondary)
+		}
+	}
+}
+
+func TestClearCopiedHint(t *testing.T) {
+	a, _, _ := newHeadless(t)
+	a.selected = "AAPL"
+	a.symbolHint = "Copied AAPL 185.20 (+1.00%)"
+
+	// Selecting the same row keeps the fresh copy confirmation visible.
+	a.selectSymbol("AAPL")
+	if !strings.HasPrefix(a.symbolHint, "Copied ") {
+		t.Fatalf("re-selecting same row cleared copy hint: %q", a.symbolHint)
+	}
+
+	// Switching rows clears the transient copy hint.
+	a.selectSymbol("BTCUSDT")
+	if a.symbolHint != "" {
+		t.Fatalf("switching row did not clear copy hint: %q", a.symbolHint)
+	}
+
+	// Typing in search clears copy hint but leaves other hints intact.
+	a.symbolHint = "Copied BTCUSDT 96840 (+2.00%)"
+	a.searchChanged()
+	if a.symbolHint != "" {
+		t.Fatalf("searchChanged did not clear copy hint: %q", a.symbolHint)
+	}
+
+	a.symbolHint = "Added NVDA — fetching now"
+	a.selectSymbol("NVDA")
+	if a.symbolHint != "Added NVDA — fetching now" {
+		t.Fatalf("non-copy hint was cleared on row selection: %q", a.symbolHint)
 	}
 }

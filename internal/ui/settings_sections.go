@@ -159,18 +159,27 @@ func (a *App) menuBarSection(c *mui.Context, ds DesignTokens) {
 // over a dark wallpaper, so it uses the dark token set.
 func (a *App) menuBarPreview(c *mui.Context) {
 	dark := tokens(&mui.Theme{Dark: true})
-	sym, price, pct, dir, ok := a.trayPreviewParts()
+	shown := a.traySymbol()
+	q, hasQuote := a.snap.Quote(shown)
+	sym, price, pct, dir, _ := a.trayPreviewParts()
 	mode := trayFormatMode(a.trayFormatIdx)
 	dot := dark.TextMuted
 	pctInk := dark.TextSecondary
 	switch {
 	case dir > 0:
-		dot, pctInk = dark.Up, dark.Up
+		pctInk = dark.Up
 	case dir < 0:
-		dot, pctInk = dark.Down, dark.Down
+		pctInk = dark.Down
 	}
-	if ok && a.snap.Offline {
+	switch trayStatusFor(q, hasQuote, a.snap, 0) {
+	case trayStatusUp:
+		dot = dark.Up
+	case trayStatusDown:
+		dot = dark.Down
+	case trayStatusStale:
 		dot = dark.Warning
+	case trayStatusFlat:
+		dot = dark.TextSecondary
 	}
 	mui.Row(c.Key("pvStrip")).Height(30).Padding(0, 12).Gap(7).AlignItems(mui.Center).
 		Radius(8).Background(mui.RGBA(7, 10, 18, 0.86)).
@@ -307,7 +316,7 @@ func (a *App) alertRow(c *mui.Context, ds DesignTokens, al config.Alert) {
 	settingsDivider(c, ds, "alert:"+sym)
 	mui.Row(c.Key("alert:"+sym)).Padding(8, 14).Gap(10).AlignItems(mui.Center).Children(func() {
 		mui.Text(c, sym).Font(FontMono).FontSize(12).Bold().TextColor(ds.TextPrimary).
-			Width(84).SingleLine().Ellipsis("…")
+			Width(106).SingleLine().Ellipsis("…")
 		cond, ink := "Above", ds.Up
 		if al.Direction == config.AlertBelow {
 			cond, ink = "Below", ds.Down

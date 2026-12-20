@@ -783,12 +783,22 @@ func formatTrayTooltip(snap market.Snapshot, watchlist []string, pinned string) 
 	lines := make([]string, 0, limit+2)
 	lines = append(lines, header)
 	for _, q := range ordered[:limit] {
+		isPinned := pinned != "" && (q.Symbol == pinned || (pinnedNorm != "" && config.NormalizeSymbol(q.Symbol) == pinnedNorm))
 		prefix := "  "
-		if pinned != "" && (q.Symbol == pinned || (pinnedNorm != "" && config.NormalizeSymbol(q.Symbol) == pinnedNorm)) {
+		switch {
+		case isPinned && q.Stale:
+			prefix = "★~"
+		case isPinned:
 			prefix = "★ "
+		case q.Stale:
+			prefix = "~ "
 		}
-		lines = append(lines, fmt.Sprintf("%s%s %s %s",
-			prefix, q.Symbol, formatPrice(q.Price), formatPct(q.ChangePct)))
+		line := fmt.Sprintf("%s%s %s %s",
+			prefix, q.Symbol, formatPrice(q.Price), formatPct(q.ChangePct))
+		if q.HasFunding {
+			line += " · F " + formatFundingRate(q.FundingRate)
+		}
+		lines = append(lines, line)
 	}
 	if len(ordered) > maxTrayTooltipRows {
 		lines = append(lines, fmt.Sprintf("+%d more", len(ordered)-maxTrayTooltipRows))

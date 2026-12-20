@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -244,6 +245,9 @@ func (a *App) detailView(c *mui.Context, t *mui.Theme, ds DesignTokens) {
 			mui.Text(c, heading).FontSize(13).Bold().TextColor(ds.TextPrimary).NoWrap()
 			if ok {
 				a.sessionBadgeView(c, t, q.Session)
+				if ex := exchangeLabel(q); ex != "" {
+					mui.Text(c, ex).FontSize(10).TextColor(ds.TextMuted).NoWrap()
+				}
 			}
 			mui.Spacer(c)
 			glassSegmented(c, ds, "range", &a.rangeIdx,
@@ -293,6 +297,29 @@ func (a *App) detailView(c *mui.Context, t *mui.Theme, ds DesignTokens) {
 	})
 }
 
+// perpMicroBadge renders a compact muted "PERP" tag next to perpetual tickers.
+func perpMicroBadge(c *mui.Context, ds DesignTokens, key string) {
+	mui.Row(c.Key(key)).Padding(1, 4).Radius(3).Shrink(0).
+		AlignItems(mui.Center).Justify(mui.Center).
+		Background(ds.BgControl).
+		Children(func() {
+			mui.Text(c, "PERP").FontSize(8.5).Bold().TextColor(ds.TextMuted).NoWrap()
+		})
+}
+
+func fundingRateColor(ds DesignTokens, rate float64) mui.Color {
+	if math.IsNaN(rate) || math.IsInf(rate, 0) {
+		return ds.TextSecondary
+	}
+	if fmt.Sprintf("%.4f", math.Abs(rate*100)) == "0.0000" {
+		return ds.TextSecondary
+	}
+	if rate > 0 {
+		return ds.Positive
+	}
+	return ds.Negative
+}
+
 // perpMetaRow renders a compact, subtle metadata strip for perpetual futures
 // showing Funding Rate (plus countdown when next settlement is in the future)
 // and Mark Price. Non-perp quotes render nothing so layout height is unchanged.
@@ -307,7 +334,7 @@ func (a *App) perpMetaRow(c *mui.Context, ds DesignTokens, q market.Quote, now t
 				fundingText += " · " + cd
 			}
 			mui.Text(c, fundingText).
-				Font(FontMono).FontSize(ds.FontCaption).TextColor(ds.TextSecondary).NoWrap()
+				Font(FontMono).FontSize(ds.FontCaption).TextColor(fundingRateColor(ds, q.FundingRate)).NoWrap()
 		}
 		if q.MarkPrice > 0 {
 			if q.HasFunding {
