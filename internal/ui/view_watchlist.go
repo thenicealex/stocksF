@@ -4,6 +4,7 @@ import (
 	mui "github.com/egoist/mygo/ui"
 
 	"stocksf/internal/config"
+	"stocksf/internal/market"
 )
 
 // ---- 2. watchlist: 3-column layout (symbol/name | widened sparkline | stacked price+pct) ----
@@ -148,12 +149,16 @@ func (a *App) watchlistView(c *mui.Context, t *mui.Theme, ds DesignTokens) {
 					row.Background(mui.Transparent)
 				}
 				row.Children(func() {
-					// Zone 1 (~34% width): Symbol + #3B82F6 pin dot + alert bell / muted Name.
-					sub := symbolSubtitle(sym, q.Name)
-					mui.Column(c.Key("id:" + sym)).Gap(1).Width(122).Justify(mui.Center).Children(func() {
-						mui.Row(c.Key("symRow:" + sym)).Gap(5).AlignItems(mui.Center).Children(func() {
+					// Zone 1 (~34% width): Symbol + PERP badge + #3B82F6 pin dot + alert bell / muted Name.
+					isPerp := market.IsCryptoFutures(sym)
+					sub := watchlistSubtitle(sym, q.Name)
+					mui.Column(c.Key("id:" + sym)).Gap(1).Width(128).Justify(mui.Center).Children(func() {
+						mui.Row(c.Key("symRow:" + sym)).Gap(4).AlignItems(mui.Center).Children(func() {
 							mui.Text(c, sym).Font(FontMono).FontSize(ds.FontBody).Bold().
 								TextColor(ds.TextPrimary).SingleLine()
+							if isPerp {
+								perpMicroBadge(c, ds, "perp:"+sym)
+							}
 							if sym == pinned {
 								mui.Box(c.Key("pinned:"+sym)).Size(6, 6).Radius(ds.RadiusPill).
 									Background(ds.PinDot).Label("Pinned " + sym).

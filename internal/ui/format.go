@@ -149,6 +149,22 @@ func symbolSubtitle(symbol, name string) string {
 	return n
 }
 
+// watchlistSubtitle omits the redundant " Perpetual" suffix for .P rows that
+// already display a PERP micro-badge beside the symbol.
+func watchlistSubtitle(symbol, name string) string {
+	sub := symbolSubtitle(symbol, name)
+	if sub != "" && market.IsCryptoFutures(symbol) {
+		const suffix = " perpetual"
+		if len(sub) >= len(suffix) && strings.EqualFold(sub[len(sub)-len(suffix):], suffix) {
+			sub = strings.TrimSpace(sub[:len(sub)-len(suffix)])
+		}
+		if strings.EqualFold(sub, symbol) {
+			return ""
+		}
+	}
+	return sub
+}
+
 // detailHeading formats the detail chart title without duplicating the symbol
 // when the asset name is empty or matches the symbol.
 func detailHeading(q market.Quote) string {

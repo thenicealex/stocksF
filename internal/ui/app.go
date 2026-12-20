@@ -24,7 +24,7 @@ const (
 
 	// The tray title is padded to these widths so a monospaced ticker
 	// keeps the same character count whatever the price and change do.
-	traySymbolWidth = 8
+	traySymbolWidth = 10
 	trayPriceWidth  = 10
 	trayPctWidth    = 8
 

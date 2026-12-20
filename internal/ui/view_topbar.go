@@ -130,7 +130,7 @@ func (a *App) topBar(c *mui.Context, t *mui.Theme, ds DesignTokens) {
 			})
 			input := mui.TextInput(c.Key("symbol"), &a.symbolInput).
 				Bind(&a.symbolHandle).
-				Placeholder("Search symbol or alias (BTC, GOLD, USD/CNY)…").Label("Symbol").
+				Placeholder("Search symbol, .P perp, or future (⌘F)…").Label("Symbol").
 				Grow(1).Height(26).
 				Background(mui.Transparent).Border(0, mui.Transparent).
 				TextColor(ds.TextPrimary).FontSize(ds.FontBody).

@@ -114,6 +114,26 @@ func TestFormatTrayTooltipHeaderBadges(t *testing.T) {
 	}
 }
 
+func TestFormatTrayTooltipPerpAndStale(t *testing.T) {
+	snap := market.Snapshot{
+		BySymbol: map[string]market.Quote{
+			"BTCUSDT.P":  {Symbol: "BTCUSDT.P", Price: 96840, ChangePct: 1.50, HasFunding: true, FundingRate: 0.0001},
+			"TSLAUSDT.P": {Symbol: "TSLAUSDT.P", Price: 251.25, ChangePct: -0.40, Stale: true, HasFunding: true, FundingRate: -0.0002},
+			"AAPL":       {Symbol: "AAPL", Price: 185.20, ChangePct: 0.10, Stale: true},
+		},
+	}
+	got := formatTrayTooltip(snap, []string{"BTCUSDT.P", "TSLAUSDT.P", "AAPL"}, "TSLAUSDT.P")
+	want := strings.Join([]string{
+		"stocksF",
+		"  BTCUSDT.P 96840 +1.50% · F +0.0100%",
+		"★~TSLAUSDT.P 251.25 -0.40% · F -0.0200%",
+		"~ AAPL 185.20 +0.10%",
+	}, "\n")
+	if got != want {
+		t.Fatalf("perp/stale tooltip mismatch:\ngot:\n%s\nwant:\n%s", got, want)
+	}
+}
+
 func TestCyclePinnedSymbolWrapAndPersist(t *testing.T) {
 	cfgPath := filepath.Join(t.TempDir(), "config.json")
 	store, err := config.OpenAt(cfgPath)

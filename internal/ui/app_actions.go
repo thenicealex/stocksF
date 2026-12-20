@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -36,7 +37,16 @@ func (a *App) filterChanged() {
 	a.filter = cats[a.filterIdx]
 }
 
+func (a *App) clearCopiedHint() {
+	if strings.HasPrefix(a.symbolHint, "Copied ") {
+		a.symbolHint = ""
+	}
+}
+
 func (a *App) selectSymbol(sym string) {
+	if sym != a.selected {
+		a.clearCopiedHint()
+	}
 	a.selected = sym
 	a.hoverIdx = -1
 }

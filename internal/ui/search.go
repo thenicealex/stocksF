@@ -98,6 +98,7 @@ func (a *App) clearSearch() {
 // searchChanged is the TextInput's OnChange action. The ~250ms debounce is
 // a cancellable timer; the lookup itself always runs off the UI thread.
 func (a *App) searchChanged() {
+	a.clearCopiedHint()
 	query := strings.TrimSpace(a.symbolInput)
 	a.stopSearch()
 	a.searchGen++
@@ -487,10 +488,13 @@ func (a *App) searchDropdown(c *mui.Context, t *mui.Theme) {
 
 					// Symbol with inline query highlight pill
 					mui.Row(c.Key(fmt.Sprintf("ssym:%d:%s", idx, r.Symbol))).
-						Width(62).Shrink(0).AlignItems(mui.Center).Children(func() {
+						Width(86).Shrink(0).AlignItems(mui.Center).Children(func() {
 						renderHighlightedText(c, ds, fmt.Sprintf("ssymt:%d:%s", idx, r.Symbol),
 							r.Symbol, a.searchQuery, FontMono, 11.5, true, ds.TextPrimary, false)
 					})
+					if market.IsCryptoFutures(r.Symbol) {
+						perpMicroBadge(c, ds, fmt.Sprintf("sperp:%d:%s", idx, r.Symbol))
+					}
 
 					// Instrument name with inline query highlight pill
 					mui.Row(c.Key(fmt.Sprintf("sname:%d:%s", idx, r.Symbol))).
