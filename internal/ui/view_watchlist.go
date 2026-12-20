@@ -22,6 +22,23 @@ func (a *App) watchlistView(c *mui.Context, t *mui.Theme, ds DesignTokens) {
 				FontSize(ds.FontCaption).TextColor(ds.TextSecondary)
 		})
 		if len(a.snap.Quotes) == 0 {
+			if a.snap.Errors > 0 {
+				mui.Column(c.Key("proxyOnboarding")).Gap(SpaceXS).Padding(SpaceXS, 0).Children(func() {
+					mui.Text(c, "Unable to reach market feeds").
+						FontSize(ds.FontBody).Bold().TextColor(ds.TextPrimary).SingleLine()
+					mui.Text(c, "Proxy: "+proxyStateLabel(a.snap.ProxyState)+" · Configure a proxy in Network Settings or retry.").
+						FontSize(ds.FontCaption).TextColor(ds.TextSecondary)
+					mui.Row(c.Key("proxyOnboardingActions")).Gap(SpaceSM).AlignItems(mui.Center).Children(func() {
+						actionButton(c, ds, "onboardingNetwork", "Network Settings",
+							"", "Configure proxy in Network Settings",
+							func() { a.OpenSettingsTab(secNetwork) })
+						actionButton(c, ds, "onboardingRetry", "Retry Now",
+							"", "Retry fetching market quotes now",
+							a.refreshNow)
+					})
+				})
+				return
+			}
 			mui.Column(c.Key("watchlistEmpty")).Gap(2).Padding(SpaceXS, 0).Children(func() {
 				mui.Text(c, "No quotes yet — check Proxy in tray menu").
 					FontSize(ds.FontBody).TextColor(ds.TextSecondary).SingleLine()

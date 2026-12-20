@@ -52,6 +52,20 @@ type settingsWindow struct {
 	updateFailed   bool
 }
 
+// OpenSettingsTab opens the Settings window directly to the given section tab
+// (secGeneral..secData), clamping out-of-range values to valid bounds.
+func (a *App) OpenSettingsTab(tab int) {
+	if tab < 0 {
+		tab = 0
+	} else if tab >= len(settingsSectionNames) {
+		tab = len(settingsSectionNames) - 1
+	}
+	a.selectSection(tab)
+	a.sw.filter = ""
+	a.OpenSettings()
+	a.invalidateSettings()
+}
+
 // OpenSettings opens the single Settings window, or unhides and focuses it.
 // It always activates the accessory-policy app first: without that, a
 // menu bar agent's window shows but never becomes key, so text fields and
