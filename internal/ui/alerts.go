@@ -32,6 +32,41 @@ func (a *App) alertRule(sym string) (config.Alert, bool) {
 	return a.store.Config().Alert(sym)
 }
 
+func parseAlertNotificationSymbol(id string) string {
+	s := strings.TrimSpace(id)
+	const prefix = "alert/"
+	if len(s) <= len(prefix) || !strings.EqualFold(s[:len(prefix)], prefix) {
+		return ""
+	}
+	return market.NormalizeSymbol(s[len(prefix):])
+}
+
+func (a *App) hasSymbol(sym string) bool {
+	if _, ok := a.snap.BySymbol[sym]; ok {
+		return true
+	}
+	return a.store != nil && a.store.Config().Contains(sym)
+}
+
+// RevealNotification selects the alerted symbol (when known) and reveals
+// the flyout after a system notification click.
+func (a *App) RevealNotification(id string) {
+	apply := func() {
+		if sym := parseAlertNotificationSymbol(id); sym != "" && a.hasSymbol(sym) {
+			a.setFilter("")
+			a.selectSymbol(sym)
+			a.focusedRow = sym
+			a.invalidatePanel()
+		}
+	}
+	if a.isReady() {
+		mygo.RunOnMain(apply)
+	} else {
+		apply()
+	}
+	a.Reveal()
+}
+
 func (a *App) openAlertEditor(sym string) {
 	a.alertSymbol = sym
 	a.alertTarget = ""

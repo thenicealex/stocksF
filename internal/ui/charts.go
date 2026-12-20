@@ -160,19 +160,23 @@ func sparkHash(values []float64) uint64 {
 // detailChartCache caches the Detail Chart's axis ticks, normalized points,
 // and monotone cubic Bezier paths across crosshair scrub frames.
 type detailChartCache struct {
-	symbol   string
-	rangeIdx int
-	n        int
-	firstAt  int64
-	lastAt   int64
-	lastVal  float64
-	refPrice float64
-	xs, ys   []float32
-	yt, xt   []chart.Tick
-	refAt    float32
-	rect     mui.Rect
-	areaPath *mui.Path
-	linePath *mui.Path
+	symbol      string
+	rangeIdx    int
+	n           int
+	firstAt     int64
+	lastAt      int64
+	lastVal     float64
+	refPrice    float64
+	alertTarget float64
+	alertDir    string
+	alertArmed  bool
+	xs, ys      []float32
+	yt, xt      []chart.Tick
+	refAt       float32
+	alertAt     float32
+	rect        mui.Rect
+	areaPath    *mui.Path
+	linePath    *mui.Path
 }
 
 const maxSparkCacheEntries = 64
@@ -393,10 +397,20 @@ func (a *App) detailChart(c *mui.Context, key string, t *mui.Theme, q market.Quo
 	n := len(s.Points)
 	first, last := s.Points[0].Time, s.Points[n-1].Time
 	lastVal := s.Points[n-1].Value
+	al, hasAlert := a.alertRule(q.Symbol)
+	alertTarget := 0.0
+	alertDir := ""
+	alertArmed := false
+	if hasAlert && al.Target > 0 {
+		alertTarget = al.Target
+		alertDir = al.Direction
+		alertArmed = al.Armed
+	}
 	cc := &a.chartCache
 	if cc.symbol != q.Symbol || cc.rangeIdx != a.rangeIdx || cc.n != n ||
 		cc.firstAt != first.UnixNano() || cc.lastAt != last.UnixNano() ||
-		cc.lastVal != lastVal || cc.refPrice != q.ReferencePrice {
+		cc.lastVal != lastVal || cc.refPrice != q.ReferencePrice ||
+		cc.alertTarget != alertTarget || cc.alertDir != alertDir || cc.alertArmed != alertArmed {
 		yLo, yHi := chartYDomain(s.Min, s.Max, q.ReferencePrice)
 		y := chart.NewLinear(yLo, yHi).Nice(4)
 		y.Clamp = true // an out-of-range previous close stays inside the plot
@@ -417,14 +431,19 @@ func (a *App) detailChart(c *mui.Context, key string, t *mui.Theme, q market.Quo
 		if q.ReferencePrice > 0 {
 			refAt = max(0, min(1, y.At(q.ReferencePrice)))
 		}
+		alertAt := float32(-1)
+		if alertTarget > 0 && alertTarget >= yLo && alertTarget <= yHi {
+			alertAt = max(0, min(1, y.At(alertTarget)))
+		}
 		*cc = detailChartCache{
 			symbol: q.Symbol, rangeIdx: a.rangeIdx, n: n,
 			firstAt: first.UnixNano(), lastAt: last.UnixNano(),
 			lastVal: lastVal, refPrice: q.ReferencePrice,
-			xs: xs, ys: ys, yt: yt, xt: xt, refAt: refAt,
+			alertTarget: alertTarget, alertDir: alertDir, alertArmed: alertArmed,
+			xs: xs, ys: ys, yt: yt, xt: xt, refAt: refAt, alertAt: alertAt,
 		}
 	}
-	xs, ys, yt, xt, refAt := cc.xs, cc.ys, cc.yt, cc.xt, cc.refAt
+	xs, ys, yt, xt, refAt, alertAt := cc.xs, cc.ys, cc.yt, cc.xt, cc.refAt, cc.alertAt
 
 	describe := func(i int) string {
 		p := s.Points[i]
@@ -453,6 +472,20 @@ func (a *App) detailChart(c *mui.Context, key string, t *mui.Theme, q market.Quo
 				ry := chart.Y(r, refAt)
 				edge := (&mui.Path{}).MoveTo(r.X, ry).LineTo(r.X+r.W, ry)
 				p.StrokePath(edge.Cap(mui.ButtCap).Dash(0, 5, 4), 1, pds.RefLine)
+			}
+			if alertAt >= 0 {
+				ay := chart.Y(r, alertAt)
+				edge := (&mui.Path{}).MoveTo(r.X, ay).LineTo(r.X+r.W, ay)
+				col := pds.TextMuted.Alpha(0.55)
+				if alertArmed {
+					switch alertDir {
+					case config.AlertAbove:
+						col = pds.Positive.Alpha(0.75)
+					case config.AlertBelow:
+						col = pds.Negative.Alpha(0.75)
+					}
+				}
+				p.StrokePath(edge.Cap(mui.ButtCap).Dash(0, 3, 3), 1, col)
 			}
 			if cc.areaPath == nil || cc.rect != r {
 				cc.rect = r
