@@ -119,6 +119,10 @@ func (a *App) diagnosticsView(c *mui.Context, t *mui.Theme) {
 			mui.Text(c, "Diagnostics").FontSize(ds.FontSection).Bold().NoWrap()
 			mui.Text(c, "Proxy: "+proxyStateLabel(a.snap.ProxyState)).FontSize(ds.FontCaption).
 				TextColor(ds.TextSecondary).Grow(1).SingleLine().Ellipsis("…")
+			mui.Button(c.Key("diagNetworkSettings"), "Network Settings").
+				Tooltip("Open Network Settings").FontSize(ds.FontCaption).
+				Height(20).Radius(ds.RadiusSM).Padding(0, 6).
+				OnClick(func() { a.OpenSettingsTab(secNetwork) })
 			mui.Button(c.Key("closeDiagnostics"), "×").Label("Close diagnostics").
 				Tooltip("Close diagnostics (Esc)").FontSize(ds.FontCaption).
 				Height(20).Radius(ds.RadiusSM).Padding(0, 5).
