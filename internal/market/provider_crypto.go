@@ -9,8 +9,82 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
+
+const (
+	binanceFuturesCooldown = 5 * time.Minute
+	fundingRateTTL         = 60 * time.Second
+	fundingFetchTimeout    = 3 * time.Second
+	maxFundingCacheEntries = 128
+)
+
+type fundingSnapshot struct {
+	rate      float64
+	nextAt    time.Time
+	markPrice float64
+}
+
+type cachedFunding struct {
+	snap fundingSnapshot
+	at   time.Time
+}
+
+type fundingRateCache struct {
+	mu      sync.Mutex
+	entries map[string]cachedFunding
+}
+
+func (c *fundingRateCache) get(symbol string, now time.Time) (fundingSnapshot, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.entries == nil {
+		return fundingSnapshot{}, false
+	}
+	e, ok := c.entries[symbol]
+	if !ok || now.Sub(e.at) > fundingRateTTL || now.Before(e.at) {
+		return fundingSnapshot{}, false
+	}
+	return e.snap, true
+}
+
+func (c *fundingRateCache) put(symbol string, snap fundingSnapshot, now time.Time) {
+	c.mu.Lock()
+	if c.entries == nil {
+		c.entries = make(map[string]cachedFunding)
+	}
+	if _, exists := c.entries[symbol]; !exists && len(c.entries) >= maxFundingCacheEntries {
+		for k, v := range c.entries {
+			if now.Sub(v.at) > fundingRateTTL {
+				delete(c.entries, k)
+			}
+		}
+	}
+	c.entries[symbol] = cachedFunding{snap: snap, at: now}
+	c.mu.Unlock()
+}
+
+func shouldTripBinanceFuturesCooldown(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, ErrGeoBlocked) {
+		return true
+	}
+	var blocked *htmlBlockError
+	if errors.As(err, &blocked) {
+		return true
+	}
+	if strings.Contains(strings.ToLower(err.Error()), "restricted location") {
+		return true
+	}
+	var se *statusError
+	if errors.As(err, &se) {
+		return strings.Contains(strings.ToLower(se.Body), "restricted location")
+	}
+	return false
+}
 
 // ---- Crypto ---------------------------------------------------------------
 
@@ -112,8 +186,14 @@ func (p *BinanceProvider) Fetch(ctx context.Context, symbol string, now time.Tim
 // BinanceFuturesProvider fetches USDT-margined perpetual futures klines from
 // Binance USD-M Futures (fapi.binance.com).
 type BinanceFuturesProvider struct {
-	client *http.Client
-	daily  dailyHistoryCache
+	client     *http.Client
+	daily      dailyHistoryCache
+	funding    fundingRateCache
+	klineURL   string // optional override for tests
+	fundingURL string // optional override for tests
+
+	mu            sync.Mutex
+	cooldownUntil time.Time
 }
 
 func (p *BinanceFuturesProvider) Name() string { return providerBinanceFutures }
@@ -122,11 +202,33 @@ func (p *BinanceFuturesProvider) Supports(symbol string) bool {
 	return IsCryptoFutures(symbol) || isStreamableCrypto(symbol)
 }
 
-func binanceFuturesKlineURLs(symbol, interval, limit string) []string {
+func (p *BinanceFuturesProvider) isCoolingDown(now time.Time) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return !p.cooldownUntil.IsZero() && now.Before(p.cooldownUntil)
+}
+
+func (p *BinanceFuturesProvider) tripCooldown(now time.Time) {
+	p.mu.Lock()
+	p.cooldownUntil = now.Add(binanceFuturesCooldown)
+	p.mu.Unlock()
+}
+
+// ResetCooldown clears the geo-block / challenge circuit breaker (e.g. on proxy change).
+func (p *BinanceFuturesProvider) ResetCooldown() {
+	p.mu.Lock()
+	p.cooldownUntil = time.Time{}
+	p.mu.Unlock()
+}
+
+func (p *BinanceFuturesProvider) klineURLs(symbol, interval, limit string) []string {
 	q := url.Values{}
 	q.Set("symbol", CryptoFuturesBaseSymbol(symbol))
 	q.Set("interval", interval)
 	q.Set("limit", limit)
+	if p.klineURL != "" {
+		return []string{p.klineURL + "?" + q.Encode()}
+	}
 	urls := make([]string, 0, len(binanceFuturesKlineHosts))
 	for _, host := range binanceFuturesKlineHosts {
 		urls = append(urls, host+"?"+q.Encode())
@@ -134,10 +236,82 @@ func binanceFuturesKlineURLs(symbol, interval, limit string) []string {
 	return urls
 }
 
+func (p *BinanceFuturesProvider) fundingURLs(symbol string) []string {
+	q := url.Values{}
+	q.Set("symbol", CryptoFuturesBaseSymbol(symbol))
+	if p.fundingURL != "" {
+		return []string{p.fundingURL + "?" + q.Encode()}
+	}
+	urls := make([]string, 0, len(binanceFuturesFundingHosts))
+	for _, host := range binanceFuturesFundingHosts {
+		urls = append(urls, host+"?"+q.Encode())
+	}
+	return urls
+}
+
+func parseBinancePremiumIndex(body []byte) (fundingSnapshot, error) {
+	var resp struct {
+		Symbol          string `json:"symbol"`
+		MarkPrice       string `json:"markPrice"`
+		LastFundingRate string `json:"lastFundingRate"`
+		NextFundingTime int64  `json:"nextFundingTime"`
+	}
+	if err := json.Unmarshal(body, &resp); err != nil {
+		return fundingSnapshot{}, fmt.Errorf("decode binance premiumIndex: %w", err)
+	}
+	rateStr := strings.TrimSpace(resp.LastFundingRate)
+	if rateStr == "" {
+		return fundingSnapshot{}, errors.New("missing lastFundingRate")
+	}
+	rate, err := strconv.ParseFloat(rateStr, 64)
+	if err != nil {
+		return fundingSnapshot{}, fmt.Errorf("parse lastFundingRate: %w", err)
+	}
+	var snap fundingSnapshot
+	snap.rate = rate
+	if mpStr := strings.TrimSpace(resp.MarkPrice); mpStr != "" {
+		if mp, mErr := strconv.ParseFloat(mpStr, 64); mErr == nil && validPrice(mp) {
+			snap.markPrice = mp
+		}
+	}
+	if resp.NextFundingTime > 0 {
+		snap.nextAt = time.UnixMilli(resp.NextFundingTime).UTC()
+	}
+	return snap, nil
+}
+
+func (p *BinanceFuturesProvider) fetchFunding(ctx context.Context, symbol string, now time.Time) (fundingSnapshot, bool) {
+	if cached, ok := p.funding.get(symbol, now); ok {
+		return cached, true
+	}
+	if ctx.Err() != nil {
+		return fundingSnapshot{}, false
+	}
+	subCtx, cancel := context.WithTimeout(ctx, fundingFetchTimeout)
+	defer cancel()
+	res, err := fetchWithRetry(subCtx, p.client, p.fundingURLs(symbol), false,
+		1, providerBackoffs, rejectHTMLResult)
+	if err != nil {
+		return fundingSnapshot{}, false
+	}
+	snap, err := parseBinancePremiumIndex(res.Body)
+	if err != nil {
+		return fundingSnapshot{}, false
+	}
+	p.funding.put(symbol, snap, now)
+	return snap, true
+}
+
 func (p *BinanceFuturesProvider) Fetch(ctx context.Context, symbol string, now time.Time) (Quote, error) {
-	result, err := fetchWithRetry(ctx, p.client, binanceFuturesKlineURLs(symbol, "1h", "720"), false,
+	if p.isCoolingDown(now) {
+		return Quote{}, errors.New("binance futures cooling down")
+	}
+	result, err := fetchWithRetry(ctx, p.client, p.klineURLs(symbol, "1h", "720"), false,
 		3, providerBackoffs, rejectHTMLResult)
 	if err != nil {
+		if shouldTripBinanceFuturesCooldown(err) {
+			p.tripCooldown(now)
+		}
 		return Quote{}, fmt.Errorf("binance futures: %w", err)
 	}
 	series, err := parseBinanceKlines(result.Body)
@@ -152,7 +326,7 @@ func (p *BinanceFuturesProvider) Fetch(ctx context.Context, symbol string, now t
 	} else if ctx.Err() == nil {
 		subCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
 		if dailyRes, dErr := fetchWithRetry(subCtx, p.client,
-			binanceFuturesKlineURLs(symbol, "1d", "370"), false,
+			p.klineURLs(symbol, "1d", "370"), false,
 			1, providerBackoffs, rejectHTMLResult); dErr == nil {
 			if older, pErr := parseBinanceKlines(dailyRes.Body); pErr == nil && len(older.Points) > 1 {
 				p.daily.put(symbol, older, now)
@@ -170,14 +344,27 @@ func (p *BinanceFuturesProvider) Fetch(ctx context.Context, symbol string, now t
 	quote := buildQuote(symbol, price, reference, series, now)
 	quote.Session = SessionRegular
 	quote.Exchange = "Binance Futures"
+	if IsCryptoFutures(symbol) {
+		if fs, ok := p.fetchFunding(ctx, symbol, now); ok {
+			quote.FundingRate = fs.rate
+			quote.HasFunding = true
+			quote.NextFundingAt = fs.nextAt
+			if fs.markPrice > 0 {
+				quote.MarkPrice = fs.markPrice
+			}
+		}
+	}
 	return quote, nil
 }
 
 // OKXFuturesProvider is the backup feed for USDT-margined perpetual futures
 // when Binance USD-M Futures is geo-blocked or unreachable.
 type OKXFuturesProvider struct {
-	client *http.Client
-	daily  dailyHistoryCache
+	client     *http.Client
+	daily      dailyHistoryCache
+	funding    fundingRateCache
+	candleURL  string // optional override for tests
+	fundingURL string // optional override for tests
 }
 
 func (p *OKXFuturesProvider) Name() string { return providerOKXFutures }
@@ -191,16 +378,93 @@ func okxSwapInstID(symbol string) string {
 	return base + "-USDT-SWAP"
 }
 
-func okxFuturesCandleURLs(symbol, bar, limit string) []string {
+func (p *OKXFuturesProvider) candleURLs(symbol, bar, limit string) []string {
 	q := url.Values{}
 	q.Set("instId", okxSwapInstID(symbol))
 	q.Set("bar", bar)
 	q.Set("limit", limit)
+	if p.candleURL != "" {
+		return []string{p.candleURL + "?" + q.Encode()}
+	}
 	urls := make([]string, 0, len(okxFuturesCandleHosts))
 	for _, host := range okxFuturesCandleHosts {
 		urls = append(urls, host+"?"+q.Encode())
 	}
 	return urls
+}
+
+func (p *OKXFuturesProvider) fundingURLs(symbol string) []string {
+	q := url.Values{}
+	q.Set("instId", okxSwapInstID(symbol))
+	if p.fundingURL != "" {
+		return []string{p.fundingURL + "?" + q.Encode()}
+	}
+	urls := make([]string, 0, len(okxFuturesFundingHosts))
+	for _, host := range okxFuturesFundingHosts {
+		urls = append(urls, host+"?"+q.Encode())
+	}
+	return urls
+}
+
+func parseOKXFundingRate(body []byte) (fundingSnapshot, error) {
+	var resp struct {
+		Code string `json:"code"`
+		Msg  string `json:"msg"`
+		Data []struct {
+			FundingRate     string `json:"fundingRate"`
+			FundingTime     string `json:"fundingTime"`
+			NextFundingRate string `json:"nextFundingRate"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &resp); err != nil {
+		return fundingSnapshot{}, fmt.Errorf("decode okx funding rate: %w", err)
+	}
+	if resp.Code != "" && resp.Code != "0" {
+		return fundingSnapshot{}, fmt.Errorf("okx funding error %s: %s", resp.Code, resp.Msg)
+	}
+	if len(resp.Data) == 0 {
+		return fundingSnapshot{}, errors.New("empty okx funding rate data")
+	}
+	d := resp.Data[0]
+	rateStr := strings.TrimSpace(d.FundingRate)
+	if rateStr == "" {
+		return fundingSnapshot{}, errors.New("missing okx fundingRate")
+	}
+	rate, err := strconv.ParseFloat(rateStr, 64)
+	if err != nil {
+		return fundingSnapshot{}, fmt.Errorf("parse okx fundingRate: %w", err)
+	}
+	var snap fundingSnapshot
+	snap.rate = rate
+	// nextFundingRate is often "" on OKX; ignore safely and rely on fundingRate + fundingTime.
+	if tsStr := strings.TrimSpace(d.FundingTime); tsStr != "" {
+		if ms, tErr := strconv.ParseInt(tsStr, 10, 64); tErr == nil && ms > 0 {
+			snap.nextAt = time.UnixMilli(ms).UTC()
+		}
+	}
+	return snap, nil
+}
+
+func (p *OKXFuturesProvider) fetchFunding(ctx context.Context, symbol string, now time.Time) (fundingSnapshot, bool) {
+	if cached, ok := p.funding.get(symbol, now); ok {
+		return cached, true
+	}
+	if ctx.Err() != nil {
+		return fundingSnapshot{}, false
+	}
+	subCtx, cancel := context.WithTimeout(ctx, fundingFetchTimeout)
+	defer cancel()
+	res, err := fetchWithRetry(subCtx, p.client, p.fundingURLs(symbol), false,
+		1, providerBackoffs, rejectHTMLResult)
+	if err != nil {
+		return fundingSnapshot{}, false
+	}
+	snap, err := parseOKXFundingRate(res.Body)
+	if err != nil {
+		return fundingSnapshot{}, false
+	}
+	p.funding.put(symbol, snap, now)
+	return snap, true
 }
 
 func parseOKXCandles(body []byte) (Series, error) {
@@ -238,7 +502,7 @@ func parseOKXCandles(body []byte) (Series, error) {
 }
 
 func (p *OKXFuturesProvider) Fetch(ctx context.Context, symbol string, now time.Time) (Quote, error) {
-	result, err := fetchWithRetry(ctx, p.client, okxFuturesCandleURLs(symbol, "1H", "300"), false,
+	result, err := fetchWithRetry(ctx, p.client, p.candleURLs(symbol, "1H", "300"), false,
 		3, providerBackoffs, rejectHTMLResult)
 	if err != nil {
 		return Quote{}, fmt.Errorf("okx futures: %w", err)
@@ -255,7 +519,7 @@ func (p *OKXFuturesProvider) Fetch(ctx context.Context, symbol string, now time.
 	} else if ctx.Err() == nil {
 		subCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
 		if dailyRes, dErr := fetchWithRetry(subCtx, p.client,
-			okxFuturesCandleURLs(symbol, "1D", "300"), false,
+			p.candleURLs(symbol, "1D", "300"), false,
 			1, providerBackoffs, rejectHTMLResult); dErr == nil {
 			if older, pErr := parseOKXCandles(dailyRes.Body); pErr == nil && len(older.Points) > 1 {
 				p.daily.put(symbol, older, now)
@@ -273,6 +537,13 @@ func (p *OKXFuturesProvider) Fetch(ctx context.Context, symbol string, now time.
 	quote := buildQuote(symbol, price, reference, series, now)
 	quote.Session = SessionRegular
 	quote.Exchange = "OKX Futures"
+	if IsCryptoFutures(symbol) {
+		if fs, ok := p.fetchFunding(ctx, symbol, now); ok {
+			quote.FundingRate = fs.rate
+			quote.HasFunding = true
+			quote.NextFundingAt = fs.nextAt
+		}
+	}
 	return quote, nil
 }
 

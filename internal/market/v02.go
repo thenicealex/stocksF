@@ -85,6 +85,9 @@ func MapQuoteType(quoteType, symbol string) Category {
 	case "INDEX":
 		return CategoryIndices
 	case "FUTURE":
+		if known, ok := lookup(FeedSymbolFor(symbol)); ok {
+			return known.category
+		}
 		if strings.HasSuffix(symbol, "=F") {
 			return CategoryCommodities
 		}
