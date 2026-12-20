@@ -1,7 +1,9 @@
 package ui
 
 import (
+	"strings"
 	"testing"
+	"time"
 
 	mui "github.com/egoist/mygo/ui"
 
@@ -299,5 +301,44 @@ func TestViewIsStableAcrossFrames(t *testing.T) {
 	}
 	if !tt.HasText("BTCUSDT") || !tt.HasText("Converter") {
 		t.Fatalf("view broke after extra frames: %v", tt.Texts())
+	}
+}
+
+func TestViewDetailPerpFundingAndMark(t *testing.T) {
+	a, _, tt := newHeadless(t)
+	// Regular quote (AAPL) must omit Funding and Mark metadata.
+	for _, txt := range tt.Texts() {
+		if strings.Contains(txt, "Funding") || strings.Contains(txt, "Mark ") {
+			t.Fatalf("regular quote detail unexpectedly showed perp metadata: %q", txt)
+		}
+	}
+
+	now := time.Now()
+	perp := market.DemoQuote("TSLAUSDT.P", now)
+	perp.Stale, perp.Err = false, ""
+	perp.HasFunding = true
+	perp.FundingRate = 0.0001
+	perp.NextFundingAt = now.Add(3*time.Hour + 12*time.Minute)
+	perp.MarkPrice = 251.25
+	a.snap.Quotes = append(a.snap.Quotes, perp)
+	a.snap.BySymbol[perp.Symbol] = perp
+	a.selectSymbol(perp.Symbol)
+	settle(tt)
+
+	foundFunding := false
+	foundMark := false
+	for _, txt := range tt.Texts() {
+		if strings.HasPrefix(txt, "Funding +0.0100%") {
+			foundFunding = true
+		}
+		if txt == "Mark 251.25" {
+			foundMark = true
+		}
+	}
+	if !foundFunding {
+		t.Errorf("perp detail view missing Funding +0.0100%%; texts: %v", tt.Texts())
+	}
+	if !foundMark {
+		t.Errorf("perp detail view missing Mark 251.25; texts: %v", tt.Texts())
 	}
 }
