@@ -376,6 +376,21 @@ func renderHighlightedText(
 	})
 }
 
+// searchDropdownTop returns the Y offset directly below the top bar.
+// It uses the committed Bounds of topBarHandle when available so it never
+// drifts if the hint or header heights change, and falls back to the shared
+// top-bar height constants on the initial frame before layout commits.
+func (a *App) searchDropdownTop(c *mui.Context, ds DesignTokens) float32 {
+	if r := a.topBarHandle.Bounds(c); r.H > 0 {
+		return r.Y + r.H + searchDropdownGap
+	}
+	top := SpaceMD + topBarStatusHeight + SpaceMD + topBarTabsHeight + SpaceMD + ds.HeightMD + searchDropdownGap
+	if a.symbolHintText() != "" {
+		top += SpaceMD + topBarHintHeight
+	}
+	return top
+}
+
 // searchDropdown renders the grouped glass autocomplete card with colored
 // category dots, inline query highlight pills, right-aligned exchange codes,
 // and circular + / ✓ watchlist action buttons.
@@ -408,12 +423,7 @@ func (a *App) searchDropdown(c *mui.Context, t *mui.Theme) {
 		checkBg = mui.RGBA(16, 185, 129, 0.20)
 	}
 
-	// Top offset sits directly below the top bar's search well (padding 8 +
-	// statusrow 28 + gap 8 + tabs 30 + gap 8 + symbolrow 32 + gap 6 = 120).
-	dropdownTop := SpaceMD + 28 + SpaceMD + 30 + SpaceMD + ds.HeightMD + 6
-	if a.symbolHintText() != "" {
-		dropdownTop += 18
-	}
+	dropdownTop := a.searchDropdownTop(c, ds)
 
 	// Subtle translucent veil over the underlying Watchlist/Detail cards;
 	// clicking outside the floating panel dismisses the dropdown.

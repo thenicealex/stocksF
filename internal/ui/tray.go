@@ -330,18 +330,6 @@ func (a *App) clearGlobalHotkey() {
 	a.registeredHotkey = ""
 }
 
-// trayDotPNG preserves compatibility with v0.2 callers/tests while delegating
-// to the v0.4 anti-aliased semantic status renderer.
-func trayDotPNG(dir int, dark bool) []byte {
-	status := trayStatusFlat
-	if dir > 0 {
-		status = trayStatusUp
-	} else if dir < 0 {
-		status = trayStatusDown
-	}
-	return trayStatusIconPNG(status, dark)
-}
-
 // trayDirectionRGBA is the up/down status glyph color; it honors the user's
 // Color Convention (Green Up by default, Red Up swaps them).
 func trayDirectionRGBA(up, dark bool) color.RGBA {
