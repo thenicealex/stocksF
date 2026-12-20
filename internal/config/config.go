@@ -248,7 +248,8 @@ func Default() Config {
 // knownCurrencies keeps bad hand-edited values out of the converter.
 var knownCurrencies = map[string]bool{
 	"USD": true, "CNY": true, "HKD": true, "EUR": true,
-	"JPY": true, "GBP": true, "BTC": true, "ETH": true, "USDT": true,
+	"JPY": true, "GBP": true, "SGD": true, "CAD": true, "AUD": true,
+	"BTC": true, "ETH": true, "SOL": true, "USDT": true, "USDC": true,
 }
 
 // Normalize repairs a config read from disk: trims symbols, removes
