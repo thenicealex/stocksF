@@ -341,6 +341,9 @@ func (e *Engine) runRefreshPass(ctx context.Context, kind refreshKind) {
 	if e.proxyState != "" {
 		proxyState = e.proxyState
 	}
+	if errors == 0 || len(fetchedOK) > 0 {
+		e.cached = false // live data replaced at least part of the cache
+	}
 	snap := Snapshot{
 		Quotes:         quotes,
 		BySymbol:       bySymbol,
@@ -360,10 +363,6 @@ func (e *Engine) runRefreshPass(ctx context.Context, kind refreshKind) {
 	}
 	for _, sym := range fetchedOK {
 		e.lastRESTFetch[sym] = now
-	}
-	if errors == 0 {
-		e.cached = false // live data fully replaced the cache
-		e.snap.Cached = false
 	}
 	// A systemic failure is an explicit 403/429 or at least two symbols
 	// totaling half or more of the batch failing. One bad/delisted symbol

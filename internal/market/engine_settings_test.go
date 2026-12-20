@@ -142,3 +142,33 @@ func TestCacheStatsAndClear(t *testing.T) {
 		t.Fatalf("cache file permissions = %o, want 0600", mode)
 	}
 }
+
+func TestProbeURLBrowserHeaders(t *testing.T) {
+	var gotUA, gotReferer string
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		gotUA = r.Header.Get("User-Agent")
+		gotReferer = r.Header.Get("Referer")
+		return fixtureResponse(http.StatusOK, "application/json", "{}"), nil
+	})}
+
+	if _, err := probeURL(context.Background(), client, "https://query1.finance.yahoo.com/v8/finance/chart/AAPL"); err != nil {
+		t.Fatalf("yahoo probeURL failed: %v", err)
+	}
+	if gotUA != browserUserAgent {
+		t.Fatalf("yahoo User-Agent = %q, want %q", gotUA, browserUserAgent)
+	}
+	if gotReferer != "https://finance.yahoo.com/" {
+		t.Fatalf("yahoo Referer = %q, want %q", gotReferer, "https://finance.yahoo.com/")
+	}
+
+	gotUA, gotReferer = "", ""
+	if _, err := probeURL(context.Background(), client, "https://data-api.binance.vision/api/v3/ping"); err != nil {
+		t.Fatalf("binance probeURL failed: %v", err)
+	}
+	if gotUA != browserUserAgent {
+		t.Fatalf("binance User-Agent = %q, want %q", gotUA, browserUserAgent)
+	}
+	if gotReferer != "" {
+		t.Fatalf("binance Referer = %q, want empty", gotReferer)
+	}
+}

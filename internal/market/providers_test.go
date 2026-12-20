@@ -490,3 +490,48 @@ func TestYahooProviderSendsCrumbSessionCookiesAndResetIsRaceFree(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestFrankfurterCachesDailyHistory(t *testing.T) {
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	var mu sync.Mutex
+	latestCalls := 0
+	historyCalls := 0
+
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case strings.Contains(r.URL.Path, "/v1/latest"):
+			latestCalls++
+			return jsonResponse(`{"date":"2026-12-19","rates":{"CNY":7.25}}`), nil
+		case strings.Contains(r.URL.Path, ".."):
+			historyCalls++
+			return jsonResponse(`{"rates":{"2026-12-17":{"CNY":7.20},"2026-12-18":{"CNY":7.22},"2026-12-19":{"CNY":7.25}}}`), nil
+		default:
+			return fixtureResponse(http.StatusNotFound, "text/plain", "unexpected path"), nil
+		}
+	})}
+
+	p := &FrankfurterProvider{client: client}
+	q1, err := p.Fetch(context.Background(), "USDCNY=X", now)
+	if err != nil {
+		t.Fatalf("first Fetch failed: %v", err)
+	}
+	if len(q1.History[Range1M].Points) != 3 || q1.ReferencePrice != 7.22 {
+		t.Fatalf("first quote history=%d ref=%v, want 3 and 7.22", len(q1.History[Range1M].Points), q1.ReferencePrice)
+	}
+
+	q2, err := p.Fetch(context.Background(), "USDCNY=X", now.Add(time.Minute))
+	if err != nil {
+		t.Fatalf("second Fetch failed: %v", err)
+	}
+	if len(q2.History[Range1M].Points) != 3 || q2.ReferencePrice != 7.22 {
+		t.Fatalf("second quote history=%d ref=%v, want 3 and 7.22", len(q2.History[Range1M].Points), q2.ReferencePrice)
+	}
+	if latestCalls != 2 {
+		t.Fatalf("latestCalls = %d, want 2", latestCalls)
+	}
+	if historyCalls != 1 {
+		t.Fatalf("historyCalls = %d, want 1 (should be cached across refreshes)", historyCalls)
+	}
+}

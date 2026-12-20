@@ -127,11 +127,12 @@ func parseSCUtil(raw string) systemProxy {
 		}
 	}
 	// scutil on macOS 27 reports HTTPSEnable/HTTPSProxy but no HTTPSPort
-	// when both protocols share one port. Reuse HTTPPort in that case.
-	if s.https.port == "" {
+	// when both protocols share one port. Reuse the other protocol's port
+	// only when the donor is enabled and shares the same host.
+	if s.https.port == "" && s.http.enabled && s.http.host != "" && strings.EqualFold(s.http.host, s.https.host) {
 		s.https.port = s.http.port
 	}
-	if s.http.port == "" {
+	if s.http.port == "" && s.https.enabled && s.https.host != "" && strings.EqualFold(s.https.host, s.http.host) {
 		s.http.port = s.https.port
 	}
 	return s

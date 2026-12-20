@@ -44,7 +44,10 @@ func isAlpha3(s string) bool {
 // FrankfurterProvider serves fiat pairs from the ECB daily reference rates.
 // /v1/latest gives the price and /v1/{start}.. gives a coarse business-day
 // Series. Both work without a proxy and need no key.
-type FrankfurterProvider struct{ client *http.Client }
+type FrankfurterProvider struct {
+	client *http.Client
+	daily  dailyHistoryCache
+}
 
 func (p *FrankfurterProvider) Name() string { return providerFrankfurter }
 
@@ -82,13 +85,17 @@ func (p *FrankfurterProvider) Fetch(ctx context.Context, symbol string, now time
 	// degrades to a single observation rather than a fabricated curve.
 	series := singlePointSeries(latest.Date, price, now)
 	reference := price
-	if ctx.Err() == nil {
+	if cached, ok := p.daily.get(symbol, now); ok && len(cached.Points) > 1 {
+		series = cached
+		reference = cached.Points[len(cached.Points)-2].Value
+	} else if ctx.Err() == nil {
 		start := now.UTC().AddDate(-1, 0, -5).Format("2006-01-02")
 		historyURL := "https://api.frankfurter.dev/v1/" + start + "..?" + url.Values{
 			"base": {base}, "symbols": {quote},
 		}.Encode()
-		if history, hErr := fetchWithRetry(ctx, p.client, []string{historyURL}, false,
-			2, providerBackoffs, rejectHTMLResult); hErr == nil {
+		subCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		if history, hErr := fetchWithRetry(subCtx, p.client, []string{historyURL}, false,
+			1, providerBackoffs, rejectHTMLResult); hErr == nil {
 			var ts struct {
 				Rates map[string]map[string]float64 `json:"rates"`
 			}
@@ -103,11 +110,13 @@ func (p *FrankfurterProvider) Fetch(ctx context.Context, symbol string, now time
 				}
 				full := NewSeries(points)
 				if len(full.Points) > 1 {
+					p.daily.put(symbol, full, now)
 					series = full
 					reference = full.Points[len(full.Points)-2].Value
 				}
 			}
 		}
+		cancel()
 	}
 	q := buildQuote(symbol, price, reference, series, now)
 	q.Exchange = "Frankfurter / ECB"
