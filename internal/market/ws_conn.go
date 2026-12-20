@@ -249,6 +249,10 @@ func (c *wsConn) Close() error {
 	return c.conn.Close()
 }
 
+func (c *wsConn) WriteText(payload []byte) error {
+	return c.writeFrame(0x1, payload)
+}
+
 func (c *wsConn) WritePing(payload []byte) error {
 	return c.writeFrame(0x9, payload)
 }

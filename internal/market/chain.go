@@ -92,11 +92,17 @@ func (c *Chain) providerList() []QuoteProvider {
 	return append([]QuoteProvider(nil), c.providers...)
 }
 
-// ResetSession clears provider session cookies/crumbs (e.g. after a proxy swap).
+// ResetSession clears provider session cookies/crumbs and circuit breakers
+// (e.g. after a proxy swap).
 func (c *Chain) ResetSession() {
 	for _, p := range c.providerList() {
-		if yp, ok := p.(*YahooProvider); ok && yp.crumbs != nil {
-			yp.crumbs.Reset()
+		switch tp := p.(type) {
+		case *YahooProvider:
+			if tp.crumbs != nil {
+				tp.crumbs.Reset()
+			}
+		case *BinanceFuturesProvider:
+			tp.ResetCooldown()
 		}
 	}
 }

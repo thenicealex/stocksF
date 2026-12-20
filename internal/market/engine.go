@@ -50,31 +50,33 @@ type Engine struct {
 	customFetcher bool // SetFetcher installed a test/source-specific fetcher
 
 	// v0.4: hybrid WebSocket streaming + lifecycle-aware smart polling.
-	suspended             bool
-	foreground            bool
-	smartPower            bool
-	wsEnabled             bool
-	intervalCh            chan struct{}
-	lastRESTFetch         map[string]time.Time
-	wsEndpoints           []string
-	wsEndpointsSet        bool
-	wsFuturesEndpoints    []string
-	wsFuturesEndpointsSet bool
-	wsConnected           bool
-	wsReconnecting        bool
-	wsSpotConnected       bool
-	wsSpotReconnecting    bool
-	wsFuturesConnected    bool
-	wsFuturesReconnecting bool
-	wsLastTick            map[string]time.Time
-	wsLastPublish         time.Time
-	wsReload              chan struct{}
-	wsFuturesReload       chan struct{}
-	wsPingInterval        time.Duration
-	wsReadTimeout         time.Duration
-	wsBackoffInit         time.Duration
-	wsBackoffMax          time.Duration
-	wsPublishGap          time.Duration
+	suspended                bool
+	foreground               bool
+	smartPower               bool
+	wsEnabled                bool
+	intervalCh               chan struct{}
+	lastRESTFetch            map[string]time.Time
+	wsEndpoints              []string
+	wsEndpointsSet           bool
+	wsFuturesEndpoints       []string
+	wsFuturesEndpointsSet    bool
+	wsOKXFuturesEndpoints    []string
+	wsOKXFuturesEndpointsSet bool
+	wsConnected              bool
+	wsReconnecting           bool
+	wsSpotConnected          bool
+	wsSpotReconnecting       bool
+	wsFuturesConnected       bool
+	wsFuturesReconnecting    bool
+	wsLastTick               map[string]time.Time
+	wsLastPublish            time.Time
+	wsReload                 chan struct{}
+	wsFuturesReload          chan struct{}
+	wsPingInterval           time.Duration
+	wsReadTimeout            time.Duration
+	wsBackoffInit            time.Duration
+	wsBackoffMax             time.Duration
+	wsPublishGap             time.Duration
 
 	// Monotonic snapshot sequence & ordered subscriber publication queue.
 	nextSeq       uint64
@@ -192,25 +194,26 @@ func newEngine(interval time.Duration, client *http.Client, sw *proxySwitch,
 		client = DefaultHTTPClient()
 	}
 	e := &Engine{
-		interval:           interval,
-		fetcher:            NewChain(client),
-		client:             client,
-		switcher:           sw,
-		proxyState:         state,
-		proxyMode:          mode,
-		proxyCustom:        custom,
-		snap:               Snapshot{BySymbol: map[string]Quote{}},
-		watchlist:          []string{},
-		smartPower:         true,
-		wsEnabled:          true,
-		lastRESTFetch:      make(map[string]time.Time),
-		wsEndpoints:        append([]string(nil), defaultBinanceWSEndpoints...),
-		wsFuturesEndpoints: append([]string(nil), defaultBinanceFuturesWSEndpoints...),
-		wsLastTick:         make(map[string]time.Time),
-		wsReload:           make(chan struct{}, 1),
-		wsFuturesReload:    make(chan struct{}, 1),
-		intervalCh:         make(chan struct{}, 1),
-		runCtx:             context.Background(),
+		interval:              interval,
+		fetcher:               NewChain(client),
+		client:                client,
+		switcher:              sw,
+		proxyState:            state,
+		proxyMode:             mode,
+		proxyCustom:           custom,
+		snap:                  Snapshot{BySymbol: map[string]Quote{}},
+		watchlist:             []string{},
+		smartPower:            true,
+		wsEnabled:             true,
+		lastRESTFetch:         make(map[string]time.Time),
+		wsEndpoints:           append([]string(nil), defaultBinanceWSEndpoints...),
+		wsFuturesEndpoints:    append([]string(nil), defaultBinanceFuturesWSEndpoints...),
+		wsOKXFuturesEndpoints: append([]string(nil), defaultOKXFuturesWSEndpoints...),
+		wsLastTick:            make(map[string]time.Time),
+		wsReload:              make(chan struct{}, 1),
+		wsFuturesReload:       make(chan struct{}, 1),
+		intervalCh:            make(chan struct{}, 1),
+		runCtx:                context.Background(),
 	}
 	e.snap.ProxyState = state
 	e.SetSymbols(nil)

@@ -127,7 +127,13 @@ var (
 	binanceFuturesKlineHosts = []string{
 		"https://fapi.binance.com/fapi/v1/klines",
 	}
+	binanceFuturesFundingHosts = []string{
+		"https://fapi.binance.com/fapi/v1/premiumIndex",
+	}
 	okxFuturesCandleHosts = []string{
 		"https://www.okx.com/api/v5/market/candles",
+	}
+	okxFuturesFundingHosts = []string{
+		"https://www.okx.com/api/v5/public/funding-rate",
 	}
 )

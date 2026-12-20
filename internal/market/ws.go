@@ -37,6 +37,12 @@ var defaultBinanceFuturesWSEndpoints = []string{
 	"wss://fstream.binance.com/stream",
 }
 
+// defaultOKXFuturesWSEndpoints is the public WebSocket fallback for *.P
+// perpetual contracts when Binance Futures WS fails or is geo-blocked.
+var defaultOKXFuturesWSEndpoints = []string{
+	"wss://ws.okx.com:8443/ws/v5/public",
+}
+
 // isStreamableCrypto reports whether symbol is a Binance-style *USDT pair
 // supported by the public WebSocket ticker stream.
 func isStreamableCrypto(symbol string) bool {
@@ -100,8 +106,7 @@ func binanceFuturesStreamURL(base string, symbols []string) (string, error) {
 	return u.String(), nil
 }
 
-// wsTick is one parsed real-time price update from Binance's @ticker or
-// @miniTicker stream.
+// wsTick is one parsed real-time price update from Binance or OKX streams.
 type wsTick struct {
 	Symbol    string
 	Price     float64
@@ -109,6 +114,7 @@ type wsTick struct {
 	ChangePct float64
 	HasPct    bool
 	Time      time.Time
+	Exchange  string
 }
 
 func parseBinanceTickerMessage(raw []byte, fallbackNow time.Time) (wsTick, bool) {
@@ -170,7 +176,106 @@ func parseBinanceFuturesTickerMessage(raw []byte, fallbackNow time.Time) (wsTick
 		return wsTick{}, false
 	}
 	tick.Symbol = tick.Symbol + ".P"
+	tick.Exchange = "Binance Futures"
 	return tick, true
+}
+
+func okxSwapInstIDToSymbol(instID string) (string, bool) {
+	s := strings.ToUpper(strings.TrimSpace(instID))
+	if !strings.HasSuffix(s, "-USDT-SWAP") {
+		return "", false
+	}
+	base := strings.TrimSuffix(s, "-USDT-SWAP")
+	if base == "" {
+		return "", false
+	}
+	return base + "USDT.P", true
+}
+
+func buildOKXFuturesSubscribeMessage(symbols []string) ([]byte, error) {
+	args := make([]map[string]string, 0, len(symbols))
+	seen := make(map[string]bool, len(symbols))
+	for _, sym := range symbols {
+		if !IsCryptoFutures(sym) {
+			continue
+		}
+		instID := okxSwapInstID(sym)
+		if seen[instID] {
+			continue
+		}
+		seen[instID] = true
+		args = append(args, map[string]string{
+			"channel": "tickers",
+			"instId":  instID,
+		})
+	}
+	if len(args) == 0 {
+		return nil, errors.New("no streamable crypto futures symbols")
+	}
+	return json.Marshal(map[string]any{
+		"op":   "subscribe",
+		"args": args,
+	})
+}
+
+func parseOKXFuturesTickerMessage(raw []byte, fallbackNow time.Time) (wsTick, bool) {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || strings.EqualFold(trimmed, "pong") {
+		return wsTick{}, false
+	}
+	var msg struct {
+		Event string `json:"event"`
+		Arg   struct {
+			Channel string `json:"channel"`
+			InstID  string `json:"instId"`
+		} `json:"arg"`
+		Data []struct {
+			InstID  string `json:"instId"`
+			Last    string `json:"last"`
+			Open24h string `json:"open24h"`
+			SodUtc0 string `json:"sodUtc0"`
+			TS      string `json:"ts"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &msg); err != nil {
+		return wsTick{}, false
+	}
+	if msg.Event != "" || len(msg.Data) == 0 {
+		return wsTick{}, false
+	}
+	if msg.Arg.Channel != "" && msg.Arg.Channel != "tickers" {
+		return wsTick{}, false
+	}
+	d := msg.Data[0]
+	instID := d.InstID
+	if instID == "" {
+		instID = msg.Arg.InstID
+	}
+	sym, ok := okxSwapInstIDToSymbol(instID)
+	if !ok {
+		return wsTick{}, false
+	}
+	price, err := strconv.ParseFloat(strings.TrimSpace(d.Last), 64)
+	if err != nil || !validPrice(price) {
+		return wsTick{}, false
+	}
+	var open24h float64
+	if o, oErr := strconv.ParseFloat(strings.TrimSpace(d.Open24h), 64); oErr == nil && validPrice(o) {
+		open24h = o
+	} else if s, sErr := strconv.ParseFloat(strings.TrimSpace(d.SodUtc0), 64); sErr == nil && validPrice(s) {
+		open24h = s
+	}
+	at := fallbackNow
+	if ms, tErr := strconv.ParseInt(strings.TrimSpace(d.TS), 10, 64); tErr == nil && ms > 0 {
+		at = time.UnixMilli(ms).UTC()
+	}
+	return wsTick{
+		Symbol:   sym,
+		Price:    price,
+		Open24h:  open24h,
+		Time:     at,
+		Exchange: "OKX Futures",
+	}, true
 }
 
 // ---- Engine WebSocket lifecycle -------------------------------------------
@@ -318,12 +423,315 @@ func (e *Engine) SetFuturesWSEndpoints(urls []string) {
 	e.signalFuturesWS()
 }
 
+// SetOKXFuturesWSEndpoints overrides OKX public WebSocket fallback endpoints
+// for *.P perpetual contracts.
+func (e *Engine) SetOKXFuturesWSEndpoints(urls []string) {
+	e.mu.Lock()
+	e.wsOKXFuturesEndpoints = append([]string(nil), urls...)
+	e.wsOKXFuturesEndpointsSet = true
+	e.mu.Unlock()
+	e.signalFuturesWS()
+}
+
+func (e *Engine) binanceFuturesCoolingDown(now time.Time) bool {
+	e.mu.RLock()
+	f := e.fetcher
+	e.mu.RUnlock()
+	var chain *Chain
+	switch t := f.(type) {
+	case *Chain:
+		chain = t
+	case *HTTPFetcher:
+		chain = t.getChain()
+	}
+	if chain == nil {
+		return false
+	}
+	for _, p := range chain.providerList() {
+		if bf, ok := p.(*BinanceFuturesProvider); ok {
+			return bf.isCoolingDown(now)
+		}
+	}
+	return false
+}
+
 func (e *Engine) runCryptoStream(ctx context.Context) {
 	e.runBinanceStream(ctx, false)
 }
 
 func (e *Engine) runFuturesStream(ctx context.Context) {
-	e.runBinanceStream(ctx, true)
+	reloadCh := e.wsFuturesReload
+	backoff := e.wsBackoffInit
+	if backoff <= 0 {
+		backoff = wsDefaultBackoffInit
+	}
+	maxBackoff := e.wsBackoffMax
+	if maxBackoff <= 0 {
+		maxBackoff = wsDefaultBackoffMax
+	}
+	binanceIdx := 0
+	okxIdx := 0
+	preferOKX := false
+
+	for {
+		if ctx.Err() != nil {
+			e.setWSStateFor(true, false, false)
+			return
+		}
+		for {
+			select {
+			case <-reloadCh:
+			default:
+				goto futuresStateReady
+			}
+		}
+	futuresStateReady:
+		e.mu.RLock()
+		suspended := e.suspended
+		wsEnabled := e.wsEnabled
+		customFetcher := e.customFetcher
+		binanceEndpoints := e.wsFuturesEndpoints
+		binanceSet := e.wsFuturesEndpointsSet
+		okxEndpoints := e.wsOKXFuturesEndpoints
+		okxSet := e.wsOKXFuturesEndpointsSet
+		e.mu.RUnlock()
+
+		if suspended || !wsEnabled || (customFetcher && !binanceSet && !okxSet) || (len(binanceEndpoints) == 0 && len(okxEndpoints) == 0) {
+			e.setWSStateFor(true, false, false)
+			select {
+			case <-ctx.Done():
+				return
+			case <-reloadCh:
+				continue
+			}
+		}
+
+		syms := e.wsFuturesSymbols()
+		if len(syms) == 0 {
+			e.setWSStateFor(true, false, false)
+			select {
+			case <-ctx.Done():
+				return
+			case <-reloadCh:
+				continue
+			}
+		}
+
+		cooling := e.binanceFuturesCoolingDown(time.Now())
+		useOKX := len(okxEndpoints) > 0 && (len(binanceEndpoints) == 0 || cooling || preferOKX)
+
+		if useOKX {
+			streamURL := okxEndpoints[okxIdx%len(okxEndpoints)]
+			okxIdx++
+			dialCtx, cancelDial := context.WithTimeout(ctx, 10*time.Second)
+			conn, err := dialWS(dialCtx, streamURL, e.currentProxyFunc())
+			cancelDial()
+			if err == nil {
+				subFrame, sErr := buildOKXFuturesSubscribeMessage(syms)
+				if sErr == nil {
+					err = conn.WriteText(subFrame)
+				} else {
+					err = sErr
+				}
+				if err != nil {
+					_ = conn.Close()
+				}
+			}
+			if err != nil {
+				if ctx.Err() != nil {
+					e.setWSStateFor(true, false, false)
+					return
+				}
+				if !cooling && len(binanceEndpoints) > 0 {
+					preferOKX = false
+				}
+				e.setWSStateFor(true, false, true)
+				timer := time.NewTimer(backoff)
+				select {
+				case <-ctx.Done():
+					timer.Stop()
+					e.setWSStateFor(true, false, false)
+					return
+				case <-reloadCh:
+					timer.Stop()
+					backoff = e.wsBackoffInit
+					if backoff <= 0 {
+						backoff = wsDefaultBackoffInit
+					}
+				case <-timer.C:
+					backoff = min(backoff*2, maxBackoff)
+				}
+				continue
+			}
+
+			backoff = e.wsBackoffInit
+			if backoff <= 0 {
+				backoff = wsDefaultBackoffInit
+			}
+			e.setWSStateFor(true, true, false)
+			reloaded := e.serveOKXWSConn(ctx, conn, reloadCh)
+			_ = conn.Close()
+			if ctx.Err() != nil {
+				e.setWSStateFor(true, false, false)
+				return
+			}
+			if reloaded {
+				continue
+			}
+			if !e.binanceFuturesCoolingDown(time.Now()) && len(binanceEndpoints) > 0 {
+				preferOKX = false
+			}
+			e.setWSStateFor(true, false, true)
+			timer := time.NewTimer(backoff)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				e.setWSStateFor(true, false, false)
+				return
+			case <-reloadCh:
+				timer.Stop()
+			case <-timer.C:
+				backoff = min(backoff*2, maxBackoff)
+			}
+			continue
+		}
+
+		// Binance Futures primary path.
+		base := binanceEndpoints[binanceIdx%len(binanceEndpoints)]
+		binanceIdx++
+		streamURL, err := binanceFuturesStreamURL(base, syms)
+		if err != nil {
+			if len(okxEndpoints) > 0 {
+				preferOKX = true
+				continue
+			}
+			e.setWSStateFor(true, false, false)
+			select {
+			case <-ctx.Done():
+				return
+			case <-reloadCh:
+				continue
+			}
+		}
+
+		dialCtx, cancelDial := context.WithTimeout(ctx, 10*time.Second)
+		conn, err := dialWS(dialCtx, streamURL, e.currentProxyFunc())
+		cancelDial()
+		if err != nil {
+			if ctx.Err() != nil {
+				e.setWSStateFor(true, false, false)
+				return
+			}
+			if len(okxEndpoints) > 0 {
+				// Fall straight through to OKX public WS without waiting for backoff.
+				preferOKX = true
+				continue
+			}
+			e.setWSStateFor(true, false, true)
+			timer := time.NewTimer(backoff)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				e.setWSStateFor(true, false, false)
+				return
+			case <-reloadCh:
+				timer.Stop()
+				backoff = e.wsBackoffInit
+				if backoff <= 0 {
+					backoff = wsDefaultBackoffInit
+				}
+			case <-timer.C:
+				backoff = min(backoff*2, maxBackoff)
+			}
+			continue
+		}
+
+		backoff = e.wsBackoffInit
+		if backoff <= 0 {
+			backoff = wsDefaultBackoffInit
+		}
+		e.setWSStateFor(true, true, false)
+		reloaded := e.serveWSConnFor(ctx, conn, true, reloadCh)
+		_ = conn.Close()
+		if ctx.Err() != nil {
+			e.setWSStateFor(true, false, false)
+			return
+		}
+		if reloaded {
+			continue
+		}
+		if len(okxEndpoints) > 0 {
+			preferOKX = true
+			continue
+		}
+		e.setWSStateFor(true, false, true)
+		timer := time.NewTimer(backoff)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			e.setWSStateFor(true, false, false)
+			return
+		case <-reloadCh:
+			timer.Stop()
+		case <-timer.C:
+			backoff = min(backoff*2, maxBackoff)
+		}
+	}
+}
+
+func (e *Engine) serveOKXWSConn(ctx context.Context, conn *wsConn, reloadCh <-chan struct{}) (reloaded bool) {
+	pingInterval := e.wsPingInterval
+	if pingInterval <= 0 {
+		pingInterval = wsDefaultPing
+	}
+	readTimeout := e.wsReadTimeout
+	if readTimeout <= 0 {
+		readTimeout = wsDefaultReadTimeout
+	}
+
+	done := make(chan struct{})
+	var reloadFlag sync.Mutex
+	wasReload := false
+
+	go func() {
+		ticker := time.NewTicker(pingInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ctx.Done():
+				_ = conn.Close()
+				return
+			case <-reloadCh:
+				reloadFlag.Lock()
+				wasReload = true
+				reloadFlag.Unlock()
+				_ = conn.Close()
+				return
+			case <-ticker.C:
+				// OKX public WS uses plain text "ping" / "pong" keepalive.
+				if err := conn.WriteText([]byte("ping")); err != nil {
+					_ = conn.Close()
+					return
+				}
+			}
+		}
+	}()
+
+	defer close(done)
+	for {
+		msg, err := conn.ReadMessage(readTimeout)
+		if err != nil {
+			reloadFlag.Lock()
+			r := wasReload
+			reloadFlag.Unlock()
+			return r
+		}
+		if tick, ok := parseOKXFuturesTickerMessage(msg, time.Now()); ok {
+			e.applyLiveTick(tick)
+		}
+	}
 }
 
 func (e *Engine) runBinanceStream(ctx context.Context, futures bool) {
@@ -583,7 +991,9 @@ func (e *Engine) applyLiveTick(tick wsTick) {
 	e.wsLastTick[tick.Symbol] = now
 
 	defaultExchange := "Binance"
-	if IsCryptoFutures(tick.Symbol) {
+	if tick.Exchange != "" {
+		defaultExchange = tick.Exchange
+	} else if IsCryptoFutures(tick.Symbol) {
 		defaultExchange = "Binance Futures"
 	}
 	q, existed := e.snap.BySymbol[tick.Symbol]

@@ -171,8 +171,11 @@ func TestSearchUsesBrowserHeadersAndRetries(t *testing.T) {
 		return jsonResponse(`{"count":1,"quotes":[{"symbol":"NVDA","shortname":"NVIDIA Corp.","longname":"NVIDIA Corp.","exchange":"NMS","exchDisp":"NASDAQ","quoteType":"EQUITY","score":999}]}`), nil
 	})}
 	got, offline, err := SearchSymbols(context.Background(), client, "nvidia")
-	if err != nil || offline || len(got) != 1 || got[0].Symbol != "NVDA" {
+	if err != nil || offline || len(got) < 1 || got[0].Symbol != "NVDA" {
 		t.Fatalf("search = %+v, offline %v, err %v", got, offline, err)
+	}
+	if len(got) > 1 && got[1].Symbol != "NVDAUSDT.P" {
+		t.Fatalf("unexpected secondary search hit: %+v", got)
 	}
 	if len(hosts) < 2 || !strings.Contains(hosts[0], "query1") || !strings.Contains(hosts[1], "query2") {
 		t.Fatalf("search host fallback = %v", hosts)
