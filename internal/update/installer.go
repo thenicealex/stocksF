@@ -481,16 +481,17 @@ func InstallFromDMG(ctx context.Context, dmgPath string, opts InstallOptions) (I
 		return InstallOutcome{}, fmt.Errorf("activate new app bundle: %w", err)
 	}
 
-	reportProgress(opts.OnProgress, Progress{Phase: "restarting", Percent: 100})
-	if err := reopenFn(appPath, pid); err != nil {
-		return InstallOutcome{}, fmt.Errorf("schedule relaunch: %w", err)
-	}
-
-	return InstallOutcome{
+	outcome := InstallOutcome{
 		Mode:    InstallReplaced,
 		AppPath: appPath,
 		DMGPath: dmgPath,
-	}, nil
+	}
+	reportProgress(opts.OnProgress, Progress{Phase: "restarting", Percent: 100})
+	if err := reopenFn(appPath, pid); err != nil {
+		return outcome, fmt.Errorf("schedule relaunch: %w", err)
+	}
+
+	return outcome, nil
 }
 
 func findAppInDir(dir string) (string, error) {

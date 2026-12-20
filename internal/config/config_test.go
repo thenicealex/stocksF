@@ -373,7 +373,18 @@ func TestCloneDeepCopiesBoolPointersAndFailedImportDoesNotMutateStore(t *testing
 }
 
 func TestNormalizeResetsInvalidCustomProxyAndExportRoundTrips(t *testing.T) {
-	for _, rawURL := range []string{"", "   ", "ftp://bad:1234", "not-a-url", "http://"} {
+	for _, rawURL := range []string{
+		"",
+		"   ",
+		"ftp://bad:1234",
+		"not-a-url",
+		"http://",
+		"127.0.0.1:0",
+		"127.0.0.1:99999",
+		"127.0.0.1:abc",
+		"127.0.0.1:7890 extra",
+		"http://127.0.0.1:99999",
+	} {
 		c := Default()
 		c.ProxyMode = ProxyCustom
 		c.ProxyURL = rawURL
@@ -409,6 +420,40 @@ func TestNormalizeResetsInvalidCustomProxyAndExportRoundTrips(t *testing.T) {
 	valid.Normalize()
 	if valid.ProxyMode != ProxyCustom || valid.ProxyURL != "http://127.0.0.1:7890" {
 		t.Fatalf("valid custom proxy was altered: mode=%q url=%q", valid.ProxyMode, valid.ProxyURL)
+	}
+}
+
+func TestNormalizeAndImportCanonicalizeSchemelessProxyURL(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"127.0.0.1:7890", "http://127.0.0.1:7890"},
+		{"  proxy.local:8080  ", "http://proxy.local:8080"},
+		{"[::1]:7890", "http://[::1]:7890"},
+		{"socks5://127.0.0.1:1080", "socks5://127.0.0.1:1080"},
+		{"socks5h://127.0.0.1:1080", "socks5h://127.0.0.1:1080"},
+	}
+	for _, tc := range cases {
+		c := Default()
+		c.ProxyMode = ProxyCustom
+		c.ProxyURL = tc.in
+		c.Normalize()
+		if c.ProxyMode != ProxyCustom || c.ProxyURL != tc.want {
+			t.Errorf("Normalize(ProxyCustom, %q) = (mode=%q, url=%q), want (%q, %q)",
+				tc.in, c.ProxyMode, c.ProxyURL, ProxyCustom, tc.want)
+		}
+
+		payload := []byte(`{"proxyMode":"custom","proxyUrl":"` + tc.in + `"}`)
+		imported, err := ParseImportJSON(Default(), payload)
+		if err != nil {
+			t.Errorf("ParseImportJSON(%q) unexpected error: %v", tc.in, err)
+			continue
+		}
+		if imported.ProxyMode != ProxyCustom || imported.ProxyURL != tc.want {
+			t.Errorf("ParseImportJSON(%q) = (mode=%q, url=%q), want (%q, %q)",
+				tc.in, imported.ProxyMode, imported.ProxyURL, ProxyCustom, tc.want)
+		}
 	}
 }
 
