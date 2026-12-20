@@ -140,26 +140,6 @@ func alertBadgeText(al config.Alert) string {
 	return arrow + " " + formatAmount(al.Target)
 }
 
-func (a *App) alertBadgeView(c *mui.Context, t *mui.Theme, sym string, al config.Alert) {
-	fg := t.Success
-	if al.Direction == config.AlertBelow {
-		fg = t.Danger
-	}
-	if !al.Armed || fg == mui.Transparent {
-		fg = t.TextMuted
-	}
-	alpha := float32(0.14)
-	if t.Dark {
-		alpha = 0.24
-	}
-	mui.Box(c.Key("alertBadge:"+sym)).Radius(999).Padding(0, 4).
-		Background(fg.Alpha(alpha)).Label("Remove alert for " + sym).
-		Tooltip("Click to remove this alert").
-		OnClick(func() { a.removeAlert(sym) }).Children(func() {
-		mui.Text(c, alertBadgeText(al)).FontSize(8).Bold().TextColor(fg).NoWrap()
-	})
-}
-
 // alertEditorView is an inline expanding row: no popover, so it is fully
 // exercisable by the headless Tester.
 func (a *App) alertEditorView(c *mui.Context, t *mui.Theme) {

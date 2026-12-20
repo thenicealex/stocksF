@@ -173,22 +173,30 @@ func (a *App) chooseSearchResult(i int) {
 	}
 	market.RegisterInstrument(sym, r.Name, "", r.Category)
 
-	added := false
+	var added, full bool
 	if a.store != nil {
-		_ = a.store.Update(func(c *config.Config) { added = c.Add(sym) })
+		_ = a.store.Update(func(c *config.Config) {
+			inList := c.Contains(sym)
+			added = c.Add(sym)
+			if !added && !inList && len(c.Watchlist) >= config.MaxWatchlistSymbols {
+				full = true
+			}
+		})
 		if a.engine != nil {
 			a.engine.SetSymbols(a.store.Config().Watchlist)
 		}
 	}
 	if a.engine != nil {
-		ctx := a.engine.Context()
-		go a.engine.Refresh(ctx)
+		a.refreshNow()
 	}
 
 	a.symbolInput = ""
-	if added || a.store == nil {
+	switch {
+	case added || a.store == nil:
 		a.symbolHint = "Added " + sym + " — fetching now"
-	} else {
+	case full:
+		a.symbolHint = fmt.Sprintf("Watchlist full (max %d symbols)", config.MaxWatchlistSymbols)
+	default:
 		a.symbolHint = sym + " is already on the watchlist"
 	}
 	a.selectSymbol(sym)

@@ -260,15 +260,6 @@ func (a *App) flashOnQuotes(previous market.Snapshot) {
 	})
 }
 
-func (a *App) setTrayIcon(dir int) {
-	if a.tray == nil {
-		return
-	}
-	shown := a.traySymbol()
-	q, hasQuote := a.snap.Quote(shown)
-	a.setTrayIconFor(q, hasQuote, dir)
-}
-
 func (a *App) setTrayIconFor(q market.Quote, hasQuote bool, dir int) {
 	if a.tray == nil {
 		return

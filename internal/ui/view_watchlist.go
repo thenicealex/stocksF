@@ -40,7 +40,7 @@ func (a *App) watchlistView(c *mui.Context, t *mui.Theme, ds DesignTokens) {
 				return
 			}
 			mui.Column(c.Key("watchlistEmpty")).Gap(2).Padding(SpaceXS, 0).Children(func() {
-				mui.Text(c, "No quotes yet — check Proxy in tray menu").
+				mui.Text(c, "No quotes yet — check Proxy in Network Settings").
 					FontSize(ds.FontBody).TextColor(ds.TextSecondary).SingleLine()
 			})
 			return

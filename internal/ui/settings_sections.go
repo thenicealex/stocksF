@@ -316,7 +316,7 @@ func (a *App) alertRow(c *mui.Context, ds DesignTokens, al config.Alert) {
 		mui.Text(c, formatAmount(al.Target)).Font(FontMono).FontSize(12).
 			TextColor(ds.TextSecondary).Grow(1).SingleLine().Ellipsis("…")
 		settingsSwitch(c, "alertSw:"+sym, fmt.Sprintf("Alert %s switch", sym), &armed,
-			func() { a.setAlertArmed(sym, armed) })
+			func() { a.setAlertArmed(sym, !al.Armed) })
 		del := mui.Row(c.Key("alertDel:"+sym)).Size(22, 22).Radius(11).Shrink(0).
 			AlignItems(mui.Center).Justify(mui.Center).
 			Label("Delete alert " + sym).Tooltip("Delete this alert").
