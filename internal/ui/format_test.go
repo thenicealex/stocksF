@@ -269,3 +269,66 @@ func TestAssetQuoteURLCryptoFutures(t *testing.T) {
 		t.Fatalf("assetQuoteURL(BTCUSDT.P) = %q", got)
 	}
 }
+
+func TestFormatFundingRate(t *testing.T) {
+	cases := []struct {
+		in   float64
+		want string
+	}{
+		{0.0001, "+0.0100%"},
+		{-0.000052, "-0.0052%"},
+		{0, "0.0000%"},
+		{math.Copysign(0, -1), "0.0000%"},
+		{1e-9, "0.0000%"},
+		{-1e-9, "0.0000%"},
+		{0.00125, "+0.1250%"},
+		{-0.0025, "-0.2500%"},
+		{math.NaN(), "—"},
+		{math.Inf(1), "—"},
+		{math.Inf(-1), "—"},
+	}
+	for _, tc := range cases {
+		if got := formatFundingRate(tc.in); got != tc.want {
+			t.Errorf("formatFundingRate(%v) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestFormatFundingCountdown(t *testing.T) {
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name string
+		next time.Time
+		want string
+	}{
+		{"zero", time.Time{}, ""},
+		{"past", now.Add(-5 * time.Minute), ""},
+		{"exact now", now, ""},
+		{"sub minute", now.Add(30 * time.Second), "1m"},
+		{"minutes only", now.Add(45 * time.Minute), "45m"},
+		{"hours and minutes", now.Add(3*time.Hour + 12*time.Minute), "3h 12m"},
+		{"exact hours", now.Add(2 * time.Hour), "2h 0m"},
+	}
+	for _, tc := range cases {
+		if got := formatFundingCountdown(tc.next, now); got != tc.want {
+			t.Errorf("%s: formatFundingCountdown() = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestFormatCopyQuoteFunding(t *testing.T) {
+	plain := market.Quote{Symbol: "AAPL", Price: 232.5, ChangePct: 1.23}
+	if got := formatCopyQuote(plain); got != "AAPL 232.50 (+1.23%)" {
+		t.Fatalf("plain formatCopyQuote = %q", got)
+	}
+	perp := market.Quote{
+		Symbol:      "TSLAUSDT.P",
+		Price:       251.25,
+		ChangePct:   2.34,
+		HasFunding:  true,
+		FundingRate: 0.0001,
+	}
+	if got := formatCopyQuote(perp); got != "TSLAUSDT.P 251.25 (+2.34%) Funding +0.0100%" {
+		t.Fatalf("perp formatCopyQuote = %q", got)
+	}
+}

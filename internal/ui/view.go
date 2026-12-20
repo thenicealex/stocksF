@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	mui "github.com/egoist/mygo/ui"
 
@@ -283,10 +284,37 @@ func (a *App) detailView(c *mui.Context, t *mui.Theme, ds DesignTokens) {
 				mui.Text(c, fmt.Sprintf("H %s · L %s", formatPrice(series.Max), formatPrice(series.Min))).
 					Font(FontMono).FontSize(ds.FontCaption).TextColor(ds.TextSecondary).NoWrap()
 			})
+			a.perpMetaRow(c, ds, q, time.Now())
 			if note := flatContext(q, series); note != "" {
 				mui.Text(c, note).FontSize(ds.FontCaption).TextColor(ds.TextMuted).SingleLine()
 			}
 		})
 		a.detailChart(c, "chart:"+kind, t, q, series)
+	})
+}
+
+// perpMetaRow renders a compact, subtle metadata strip for perpetual futures
+// showing Funding Rate (plus countdown when next settlement is in the future)
+// and Mark Price. Non-perp quotes render nothing so layout height is unchanged.
+func (a *App) perpMetaRow(c *mui.Context, ds DesignTokens, q market.Quote, now time.Time) {
+	if !q.HasFunding && q.MarkPrice <= 0 {
+		return
+	}
+	mui.Row(c.Key("detailPerpMeta")).Gap(SpaceSM).AlignItems(mui.Center).Children(func() {
+		if q.HasFunding {
+			fundingText := "Funding " + formatFundingRate(q.FundingRate)
+			if cd := formatFundingCountdown(q.NextFundingAt, now); cd != "" {
+				fundingText += " · " + cd
+			}
+			mui.Text(c, fundingText).
+				Font(FontMono).FontSize(ds.FontCaption).TextColor(ds.TextSecondary).NoWrap()
+		}
+		if q.MarkPrice > 0 {
+			if q.HasFunding {
+				mui.Spacer(c)
+			}
+			mui.Text(c, "Mark "+formatPrice(q.MarkPrice)).
+				Font(FontMono).FontSize(ds.FontCaption).TextColor(ds.TextSecondary).NoWrap()
+		}
 	})
 }

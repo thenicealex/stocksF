@@ -160,7 +160,49 @@ func detailHeading(q market.Quote) string {
 
 // formatCopyQuote renders a concise clipboard string for Cmd+C on a selected row.
 func formatCopyQuote(q market.Quote) string {
-	return fmt.Sprintf("%s %s (%s)", q.Symbol, formatPrice(q.Price), formatPct(q.ChangePct))
+	base := fmt.Sprintf("%s %s (%s)", q.Symbol, formatPrice(q.Price), formatPct(q.ChangePct))
+	if q.HasFunding {
+		return base + " Funding " + formatFundingRate(q.FundingRate)
+	}
+	return base
+}
+
+// formatFundingRate renders a perpetual funding rate (decimal fraction, e.g.
+// 0.0001 -> "+0.0100%"). NaN and Inf render as "—". Zero renders unsigned as
+// "0.0000%".
+func formatFundingRate(rate float64) string {
+	if math.IsNaN(rate) || math.IsInf(rate, 0) {
+		return "—"
+	}
+	pct := rate * 100
+	abs := math.Abs(pct)
+	mag := fmt.Sprintf("%.4f", abs)
+	if mag == "0.0000" {
+		return "0.0000%"
+	}
+	if pct > 0 {
+		return "+" + mag + "%"
+	}
+	return "-" + mag + "%"
+}
+
+// formatFundingCountdown renders the remaining time until the next funding
+// settlement as compact "Xh Ym" or "Xm". Zero or past timestamps return "".
+func formatFundingCountdown(next, now time.Time) string {
+	if next.IsZero() || !next.After(now) {
+		return ""
+	}
+	d := next.Sub(now)
+	totalMin := int(d / time.Minute)
+	if totalMin < 1 {
+		totalMin = 1
+	}
+	h := totalMin / 60
+	m := totalMin % 60
+	if h > 0 {
+		return fmt.Sprintf("%dh %dm", h, m)
+	}
+	return fmt.Sprintf("%dm", m)
 }
 
 // assetQuoteURL returns the Yahoo Finance or TradingView page for a symbol.
