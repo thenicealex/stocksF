@@ -303,7 +303,9 @@ func (c *Config) Normalize() {
 	c.ProxyURL = strings.TrimSpace(c.ProxyURL)
 	if c.ProxyMode != ProxyCustom {
 		c.ProxyURL = ""
-	} else if !validProxyURL(c.ProxyURL) {
+	} else if norm, ok := canonicalizeProxyURL(c.ProxyURL); ok {
+		c.ProxyURL = norm
+	} else {
 		c.ProxyURL = ""
 		c.ProxyMode = ProxySystem
 	}
@@ -442,19 +444,43 @@ func NormalizeHotkey(raw string) (string, bool) {
 	return strings.Join(out, "+"), true
 }
 
-// validProxyURL accepts only explicit http/https/socks5 proxy URLs with a
-// host, so a typo can never silently disable networking for the whole app.
-func validProxyURL(raw string) bool {
+// canonicalizeProxyURL accepts explicit http/https/socks5/socks5h proxy URLs
+// and scheme-less host:port values (canonicalized with http://), rejecting
+// typos so a bad value can never silently disable networking for the whole app.
+func canonicalizeProxyURL(raw string) (string, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || strings.ContainsAny(raw, " \t\r\n") {
+		return "", false
+	}
 	u, err := url.Parse(raw)
-	if err != nil || u.Host == "" {
-		return false
+	if (err != nil || u == nil || u.Host == "") && !strings.Contains(raw, "://") {
+		if prefixed, pErr := url.Parse("http://" + raw); pErr == nil && prefixed.Host != "" && prefixed.Port() != "" {
+			raw = "http://" + raw
+			u, err = prefixed, nil
+		}
+	}
+	if err != nil || u == nil || u.Host == "" {
+		return "", false
 	}
 	switch strings.ToLower(u.Scheme) {
 	case "http", "https", "socks5", "socks5h":
-		return true
 	default:
-		return false
+		return "", false
 	}
+	if p := u.Port(); p != "" {
+		port, err := strconv.Atoi(p)
+		if err != nil || port < 1 || port > 65535 {
+			return "", false
+		}
+	}
+	return raw, true
+}
+
+// validProxyURL accepts explicit http/https/socks5/socks5h proxy URLs and
+// scheme-less host:port values with valid ports.
+func validProxyURL(raw string) bool {
+	_, ok := canonicalizeProxyURL(raw)
+	return ok
 }
 
 func normalizeAlerts(in []Alert) []Alert {

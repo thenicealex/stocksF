@@ -287,6 +287,63 @@ func TestInstallFromDMGReplacesBundleAtomically(t *testing.T) {
 	}
 }
 
+func TestInstallFromDMGReturnsReplacedOutcomeWhenRelaunchFails(t *testing.T) {
+	appsDir := t.TempDir()
+	currentApp := filepath.Join(appsDir, "stocksF.app")
+	execPath := filepath.Join(currentApp, "Contents", "MacOS", "stocksF")
+	if err := os.MkdirAll(filepath.Dir(execPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(execPath, []byte("old-binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	dmgPath := "/tmp/fake.dmg"
+	relaunchErr := errors.New("spawn failed")
+	outcome, err := InstallFromDMG(context.Background(), dmgPath, InstallOptions{
+		ExpectedBundleID: DefaultBundleID,
+		ExecutablePath:   execPath,
+		CurrentPID:       4242,
+		AttachDMG: func(ctx context.Context, dmgPath, mountPoint string) error {
+			srcExec := filepath.Join(mountPoint, "stocksF.app", "Contents", "MacOS", "stocksF")
+			if err := os.MkdirAll(filepath.Dir(srcExec), 0o755); err != nil {
+				return err
+			}
+			return os.WriteFile(srcExec, []byte("new-binary-v0.6.0"), 0o755)
+		},
+		DetachDMG: func(mountPoint string) error {
+			return os.RemoveAll(filepath.Join(mountPoint, "stocksF.app"))
+		},
+		ReadBundle: func(ctx context.Context, appPath string) (string, error) {
+			return DefaultBundleID, nil
+		},
+		CopyBundle: func(ctx context.Context, srcApp, dstApp string) error {
+			dstExec := filepath.Join(dstApp, "Contents", "MacOS", "stocksF")
+			if err := os.MkdirAll(filepath.Dir(dstExec), 0o755); err != nil {
+				return err
+			}
+			b, err := os.ReadFile(filepath.Join(srcApp, "Contents", "MacOS", "stocksF"))
+			if err != nil {
+				return err
+			}
+			return os.WriteFile(dstExec, b, 0o755)
+		},
+		SpawnReopen: func(appPath string, waitPID int) error {
+			return relaunchErr
+		},
+	})
+	if !errors.Is(err, relaunchErr) || !strings.Contains(err.Error(), "schedule relaunch") {
+		t.Fatalf("expected wrapped relaunch error, got %v", err)
+	}
+	if outcome.Mode != InstallReplaced || outcome.AppPath != currentApp || outcome.DMGPath != dmgPath {
+		t.Fatalf("unexpected outcome on relaunch failure: %+v", outcome)
+	}
+	got, readErr := os.ReadFile(execPath)
+	if readErr != nil || string(got) != "new-binary-v0.6.0" {
+		t.Fatalf("expected replaced binary after relaunch failure, got %q err=%v", string(got), readErr)
+	}
+}
+
 func TestInstallFromDMGRejectsWrongBundleIDAndPreservesOldApp(t *testing.T) {
 	appsDir := t.TempDir()
 	currentApp := filepath.Join(appsDir, "stocksF.app")
