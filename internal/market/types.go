@@ -119,7 +119,11 @@ var catalog = map[string]instrument{
 	"XRPUSDT":    {"XRP / Tether", "USDT", CategoryCrypto},
 	"DOGEUSDT":   {"Dogecoin / Tether", "USDT", CategoryCrypto},
 	"USDCAD=X":   {"USD / CAD", "CAD", CategoryForex},
+	"USDSGD=X":   {"USD / SGD", "SGD", CategoryForex},
 	"AUDUSD=X":   {"AUD / USD", "USD", CategoryForex},
+	"600519.SS":  {"Kweichow Moutai", "CNY", CategoryStocks},
+	"0700.HK":    {"Tencent Holdings", "HKD", CategoryStocks},
+	"000001.SS":  {"SSE Composite Index", "CNY", CategoryIndices},
 	"^VIX":       {"CBOE Volatility Index", "USD", CategoryIndices},
 	"^RUT":       {"Russell 2000", "USD", CategoryIndices},
 	"ZC=F":       {"Corn Futures", "USD", CategoryCommodities},
@@ -185,21 +189,27 @@ func lookup(symbol string) (instrument, bool) {
 func RateSymbols() []string {
 	return []string{
 		"USDCNY=X", "USDHKD=X", "USDJPY=X", "EURUSD=X", "GBPUSD=X",
-		"BTCUSDT", "ETHUSDT",
+		"USDSGD=X", "USDCAD=X", "AUDUSD=X",
+		"BTCUSDT", "ETHUSDT", "SOLUSDT",
 	}
 }
 
 // ConvertibleCurrencies are the codes the converter offers.
 func ConvertibleCurrencies() []string {
-	return []string{"USD", "CNY", "HKD", "EUR", "JPY", "GBP", "BTC", "ETH", "USDT"}
+	return []string{"USD", "CNY", "HKD", "EUR", "JPY", "GBP", "SGD", "CAD", "AUD", "BTC", "ETH", "SOL", "USDT", "USDC"}
 }
 
 var aliases = map[string]string{
-	"BTC": "BTCUSDT", "BITCOIN": "BTCUSDT",
-	"ETH": "ETHUSDT", "ETHEREUM": "ETHUSDT", "SOL": "SOLUSDT",
-	"SPX": "^GSPC", "S&P500": "^GSPC", "SP500": "^GSPC", "SP": "^GSPC",
-	"DJI": "^DJI", "NDX": "^NDX", "HSI": "^HSI", "N225": "^N225",
-	"GOLD": "GC=F", "XAU": "GC=F", "SILVER": "SI=F", "OIL": "CL=F", "WTI": "CL=F",
+	"BTC": "BTCUSDT", "BITCOIN": "BTCUSDT", "比特币": "BTCUSDT",
+	"ETH": "ETHUSDT", "ETHEREUM": "ETHUSDT", "以太坊": "ETHUSDT",
+	"SOL": "SOLUSDT", "索拉纳": "SOLUSDT",
+	"SPX": "^GSPC", "S&P500": "^GSPC", "SP500": "^GSPC", "SP": "^GSPC", "标普": "^GSPC",
+	"DJI": "^DJI", "NDX": "^IXIC", "纳指": "^IXIC", "HSI": "^HSI", "恒生": "^HSI", "N225": "^N225", "上证": "000001.SS",
+	"GOLD": "GC=F", "XAU": "GC=F", "黄金": "GC=F",
+	"SILVER": "SI=F", "白银": "SI=F",
+	"OIL": "CL=F", "WTI": "CL=F", "原油": "CL=F",
+	"英伟达": "NVDA", "苹果": "AAPL", "特斯拉": "TSLA", "微软": "MSFT", "谷歌": "GOOGL",
+	"茅台": "600519.SS", "腾讯": "0700.HK",
 	"USD/CNY": "USDCNY=X", "USDCNY": "USDCNY=X",
 	"USD/HKD": "USDHKD=X", "USDHKD": "USDHKD=X",
 	"USD/JPY": "USDJPY=X", "USDJPY": "USDJPY=X",
@@ -546,7 +556,7 @@ func usdPerUnit(s Snapshot, code string, depth int, seen map[string]bool) (float
 	if code == "" || depth > 4 || seen[code] {
 		return 0, fmt.Errorf("no rate for %q", code)
 	}
-	if code == "USD" || code == "USDT" {
+	if code == "USD" || code == "USDT" || code == "USDC" {
 		return 1, nil
 	}
 	seen[code] = true
@@ -556,6 +566,12 @@ func usdPerUnit(s Snapshot, code string, depth int, seen map[string]bool) (float
 	}
 	if q, ok := s.BySymbol[code+"USD"]; ok && validPrice(q.Price) {
 		return q.Price, nil
+	}
+	if q, ok := s.BySymbol[code+"USD=X"]; ok && validPrice(q.Price) {
+		return q.Price, nil
+	}
+	if q, ok := s.BySymbol["USD"+code+"=X"]; ok && validPrice(q.Price) {
+		return 1 / q.Price, nil
 	}
 
 	for symbol, q := range s.BySymbol {

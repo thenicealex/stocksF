@@ -38,7 +38,7 @@ func TestClassificationAndCatalog(t *testing.T) {
 	if DisplayName("AAPL") != "Apple Inc." || DisplayName("ZZZZ") != "ZZZZ" {
 		t.Fatal("DisplayName lookup failed")
 	}
-	if len(Categories()) != 5 || len(ConvertibleCurrencies()) != 9 {
+	if len(Categories()) != 5 || len(ConvertibleCurrencies()) != 14 {
 		t.Fatal("unexpected category/currency list")
 	}
 }

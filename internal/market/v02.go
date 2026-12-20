@@ -139,7 +139,28 @@ func LocalSearch(query string, limit int) []SearchResult {
 	if q == "" || limit <= 0 {
 		return nil
 	}
+	qCompact := strings.ReplaceAll(q, " ", "")
 	alias := NormalizeSymbol(q)
+	aliasRank := make(map[string]int, 4)
+	if alias != "" {
+		aliasRank[alias] = 0
+	}
+	for key, target := range aliases {
+		var r int
+		switch {
+		case key == qCompact:
+			r = 0
+		case strings.HasPrefix(key, qCompact):
+			r = 1
+		case strings.Contains(key, qCompact):
+			r = 2
+		default:
+			continue
+		}
+		if prev, ok := aliasRank[target]; !ok || r < prev {
+			aliasRank[target] = r
+		}
+	}
 	type hit struct {
 		result SearchResult
 		rank   int
@@ -147,7 +168,7 @@ func LocalSearch(query string, limit int) []SearchResult {
 	hits := make([]hit, 0, limit*2)
 	for _, sym := range CatalogSymbols() {
 		name := strings.ToUpper(DisplayName(sym))
-		rank := 0
+		rank := 99
 		switch {
 		case sym == q || sym == alias:
 			rank = 0
@@ -155,7 +176,11 @@ func LocalSearch(query string, limit int) []SearchResult {
 			rank = 1
 		case strings.Contains(sym, q) || strings.Contains(name, q):
 			rank = 2
-		default:
+		}
+		if ar, ok := aliasRank[sym]; ok && ar < rank {
+			rank = ar
+		}
+		if rank == 99 {
 			continue
 		}
 		ins := catalog[sym]

@@ -507,11 +507,11 @@ func TestSetSymbolsReordersSnapshotWithoutSpuriousWSReload(t *testing.T) {
 	}
 
 	// Adding a new streamable crypto symbol must still signal wsReload.
-	e.SetSymbols([]string{"NVDA", "AAPL", "BTCUSDT", "SOLUSDT"})
+	e.SetSymbols([]string{"NVDA", "AAPL", "BTCUSDT", "XRPUSDT"})
 	select {
 	case <-e.wsReload:
 	default:
-		t.Fatal("adding streamable crypto symbol SOLUSDT must trigger wsReload")
+		t.Fatal("adding streamable crypto symbol XRPUSDT must trigger wsReload")
 	}
 }
 
