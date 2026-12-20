@@ -170,15 +170,23 @@ func (a *App) launchAtLoginChanged() {
 }
 
 // buildTrayMenu constructs the status bar right-click context menu: a clean
-// native menu with only Refresh Now, Settings… and Quit. Every preference
-// lives in the standalone Settings window.
+// native menu with Refresh Now, Next Ticker, Settings… and Quit. Every
+// preference lives in the standalone Settings window.
 func (a *App) buildTrayMenu() *mygo.Menu {
+	canCycle := a.store != nil && len(a.store.Config().Watchlist) >= 2
 	return mygo.NewMenu([]*mygo.MenuItem{
 		{
 			ID:    "refresh",
 			Label: "Refresh Now",
 			Icon:  menuIconFor(IconRefresh),
 			Click: func(*mygo.MenuItem, *mygo.Window) { a.refreshNow() },
+		},
+		{
+			ID:       "nextTicker",
+			Label:    "Next Ticker",
+			Icon:     menuIconFor(IconChevronRight),
+			Disabled: !canCycle,
+			Click:    func(*mygo.MenuItem, *mygo.Window) { a.cyclePinnedSymbol(1) },
 		},
 		mygo.Separator(),
 		{
@@ -740,4 +748,103 @@ func repeat(s string, n int) string {
 		out += s
 	}
 	return out
+}
+
+const maxTrayTooltipRows = 6
+
+// formatTrayTooltip builds a multi-line hover summary of up to 6 watchlist
+// quotes, flagging offline/cached provenance and the currently pinned symbol.
+func formatTrayTooltip(snap market.Snapshot, watchlist []string, pinned string) string {
+	var ordered []market.Quote
+	if len(watchlist) > 0 {
+		bySym := make(map[string]market.Quote, len(snap.BySymbol)+len(snap.Quotes))
+		for _, q := range snap.Quotes {
+			if q.Symbol != "" {
+				bySym[q.Symbol] = q
+			}
+		}
+		for sym, q := range snap.BySymbol {
+			bySym[sym] = q
+		}
+		for _, sym := range watchlist {
+			q, ok := bySym[sym]
+			if !ok || q.Price <= 0 {
+				continue
+			}
+			if q.Symbol == "" {
+				q.Symbol = sym
+			}
+			ordered = append(ordered, q)
+		}
+	} else {
+		for _, q := range snap.Quotes {
+			if q.Price <= 0 {
+				continue
+			}
+			ordered = append(ordered, q)
+		}
+	}
+	if len(ordered) == 0 {
+		return "stocksF — market tracker"
+	}
+
+	header := "stocksF"
+	switch {
+	case snap.Offline:
+		header = "stocksF · Offline"
+	case snap.Cached:
+		header = "stocksF · Cached"
+	}
+
+	pinnedNorm := config.NormalizeSymbol(pinned)
+	limit := len(ordered)
+	if limit > maxTrayTooltipRows {
+		limit = maxTrayTooltipRows
+	}
+	lines := make([]string, 0, limit+2)
+	lines = append(lines, header)
+	for _, q := range ordered[:limit] {
+		prefix := "  "
+		if pinned != "" && (q.Symbol == pinned || (pinnedNorm != "" && config.NormalizeSymbol(q.Symbol) == pinnedNorm)) {
+			prefix = "★ "
+		}
+		lines = append(lines, fmt.Sprintf("%s%s %s %s",
+			prefix, q.Symbol, formatPrice(q.Price), formatPct(q.ChangePct)))
+	}
+	if len(ordered) > maxTrayTooltipRows {
+		lines = append(lines, fmt.Sprintf("+%d more", len(ordered)-maxTrayTooltipRows))
+	}
+	return strings.Join(lines, "\n")
+}
+
+func (a *App) trayTooltip() string {
+	var watchlist []string
+	if a.store != nil {
+		watchlist = a.store.Config().Watchlist
+	}
+	return formatTrayTooltip(a.snap, watchlist, a.pinned())
+}
+
+// cyclePinnedSymbol advances the pinned tray ticker by delta steps around the
+// configured watchlist, wrapping modulo len(watchlist).
+func (a *App) cyclePinnedSymbol(delta int) {
+	if a.store == nil {
+		return
+	}
+	list := a.store.Config().Watchlist
+	if len(list) < 2 {
+		return
+	}
+	cur := a.pinned()
+	curNorm := config.NormalizeSymbol(cur)
+	idx := 0
+	for i, sym := range list {
+		if sym == cur || (curNorm != "" && config.NormalizeSymbol(sym) == curNorm) {
+			idx = i
+			break
+		}
+	}
+	n := len(list)
+	next := ((idx+delta)%n + n) % n
+	a.pin(list[next])
 }
