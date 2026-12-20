@@ -169,7 +169,7 @@ func assetQuoteURL(symbol string) string {
 func cryptoConversion(code string) bool {
 	for _, part := range strings.Split(strings.ToUpper(strings.TrimSpace(code)), "/") {
 		switch strings.TrimSpace(part) {
-		case "BTC", "ETH":
+		case "BTC", "ETH", "SOL":
 			return true
 		}
 	}

@@ -5,7 +5,6 @@ package ui
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"runtime"
 	"sync"
@@ -580,27 +579,11 @@ func (a *App) updateTray() {
 	shown := a.traySymbol()
 	mode := trayFormatMode(a.trayFormatIdx)
 	title := formatTrayPlaceholderMode(shown, mode)
-	tip := "stocksF — waiting for the first quotes"
 	q, hasQuote := a.snap.Quote(shown)
 	if hasQuote {
 		title = formatTrayTitleMode(q, a.flashDir, mode)
-		label := q.Symbol
-		if sub := symbolSubtitle(q.Symbol, q.Name); sub != "" {
-			label = fmt.Sprintf("%s (%s)", q.Symbol, sub)
-		}
-		tip = fmt.Sprintf("stocksF · %s · %s %s · change %s (%s) · updated %s",
-			label,
-			q.Currency, formatPrice(q.Price),
-			formatPct(q.ChangePct), formatChange(q.Change), formatTime(q.Updated))
-		if q.Stale {
-			if a.snap.Cached {
-				tip += " · STALE / DISK CACHE"
-			} else {
-				tip += " · STALE / OFFLINE"
-			}
-		}
 	}
-	a.tray.SetToolTip(tip)
+	a.tray.SetToolTip(a.trayTooltip())
 	if runtime.GOOS == "darwin" {
 		// macOS renders the full multi-color Retina ticker (glowing status dot
 		// + crisp symbol + tabular price + emerald/rose change %) as an 18pt
