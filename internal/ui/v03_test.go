@@ -246,7 +246,7 @@ func TestStaleBadgeAndEmptyState(t *testing.T) {
 	emptyTT := mui.NewTester(empty.view, 420, 720)
 	settle(emptyTT)
 	for _, want := range []string{
-		"Waiting…", "No quotes yet — check Proxy in tray menu", "rate unavailable",
+		"Waiting…", "No quotes yet — check Proxy in Network Settings", "rate unavailable",
 	} {
 		if !emptyTT.HasText(want) {
 			t.Errorf("empty state missing %q: %v", want, emptyTT.Texts())

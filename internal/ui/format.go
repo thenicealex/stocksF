@@ -14,6 +14,9 @@ import (
 // formatPrice picks a sensible number of decimals for very small (forex,
 // crypto) and very large (indices) quotes.
 func formatPrice(v float64) string {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return "—"
+	}
 	switch {
 	case v >= 10000:
 		return fmt.Sprintf("%.0f", v)
@@ -30,16 +33,25 @@ func formatPrice(v float64) string {
 
 // formatPct renders a signed percentage for change badges.
 func formatPct(v float64) string {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return "—"
+	}
 	return fmt.Sprintf("%+.2f%%", v)
 }
 
 // formatChange renders a signed absolute change.
 func formatChange(v float64) string {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return "—"
+	}
 	return fmt.Sprintf("%+.3f", v)
 }
 
 // formatAmount renders a converter result without noisy trailing zeros.
 func formatAmount(v float64) string {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return "—"
+	}
 	if v == 0 {
 		return "0"
 	}

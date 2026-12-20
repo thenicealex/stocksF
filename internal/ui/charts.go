@@ -166,6 +166,8 @@ type detailChartCache struct {
 	firstAt     int64
 	lastAt      int64
 	lastVal     float64
+	minVal      float64
+	maxVal      float64
 	refPrice    float64
 	alertTarget float64
 	alertDir    string
@@ -325,29 +327,6 @@ func periodDelta(q market.Quote, v float64) float64 {
 	return (v - q.OpenPrice) / q.OpenPrice * 100
 }
 
-// detailRangeMeta formats the single muted metadata line beneath the price hero
-// (e.g. "H 121.72 · L 117.74 · 22:30 → 22:19").
-func detailRangeMeta(s market.Series) string {
-	head := fmt.Sprintf("H %s · L %s", formatPrice(s.Max), formatPrice(s.Min))
-	if len(s.Points) == 0 {
-		return head + " · No history"
-	}
-	if !chartableHistory(s) {
-		last := s.Points[len(s.Points)-1].Time
-		if last.IsZero() {
-			return head + " · No history"
-		}
-		return head + " · " + historyTime(last, 0)
-	}
-	first, last := s.Points[0].Time, s.Points[len(s.Points)-1].Time
-	span := last.Sub(first)
-	firstLabel, lastLabel := historyTime(first, span), historyTime(last, span)
-	if firstLabel == lastLabel {
-		return head + " · " + firstLabel
-	}
-	return head + " · " + firstLabel + " → " + lastLabel
-}
-
 // chartYDomain adds ~8% vertical padding above the max and below the min
 // (including the previous-close reference price when present) so neither
 // curve extrema nor the dashed reference line collide with the X-axis or
@@ -409,7 +388,8 @@ func (a *App) detailChart(c *mui.Context, key string, t *mui.Theme, q market.Quo
 	cc := &a.chartCache
 	if cc.symbol != q.Symbol || cc.rangeIdx != a.rangeIdx || cc.n != n ||
 		cc.firstAt != first.UnixNano() || cc.lastAt != last.UnixNano() ||
-		cc.lastVal != lastVal || cc.refPrice != q.ReferencePrice ||
+		cc.lastVal != lastVal || cc.minVal != s.Min || cc.maxVal != s.Max ||
+		cc.refPrice != q.ReferencePrice ||
 		cc.alertTarget != alertTarget || cc.alertDir != alertDir || cc.alertArmed != alertArmed {
 		yLo, yHi := chartYDomain(s.Min, s.Max, q.ReferencePrice)
 		y := chart.NewLinear(yLo, yHi).Nice(4)
@@ -438,7 +418,7 @@ func (a *App) detailChart(c *mui.Context, key string, t *mui.Theme, q market.Quo
 		*cc = detailChartCache{
 			symbol: q.Symbol, rangeIdx: a.rangeIdx, n: n,
 			firstAt: first.UnixNano(), lastAt: last.UnixNano(),
-			lastVal: lastVal, refPrice: q.ReferencePrice,
+			lastVal: lastVal, minVal: s.Min, maxVal: s.Max, refPrice: q.ReferencePrice,
 			alertTarget: alertTarget, alertDir: alertDir, alertArmed: alertArmed,
 			xs: xs, ys: ys, yt: yt, xt: xt, refAt: refAt, alertAt: alertAt,
 		}

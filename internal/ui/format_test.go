@@ -23,6 +23,9 @@ func TestFormatPrice(t *testing.T) {
 		{0.00012, "0.00012"},
 		{0, "—"},
 		{-1, "—"},
+		{math.NaN(), "—"},
+		{math.Inf(1), "—"},
+		{math.Inf(-1), "—"},
 	}
 	for _, tc := range cases {
 		if got := formatPrice(tc.in); got != tc.want {
@@ -50,6 +53,14 @@ func TestFormatPctAndChange(t *testing.T) {
 	if !strings.HasPrefix(formatPct(-1), "-") || !strings.HasPrefix(formatPct(1), "+") {
 		t.Fatal("percentage must be signed")
 	}
+	for _, bad := range []float64{math.NaN(), math.Inf(1), math.Inf(-1)} {
+		if got := formatPct(bad); got != "—" {
+			t.Errorf("formatPct(%v) = %q, want %q", bad, got, "—")
+		}
+		if got := formatChange(bad); got != "—" {
+			t.Errorf("formatChange(%v) = %q, want %q", bad, got, "—")
+		}
+	}
 }
 
 func TestFormatAmount(t *testing.T) {
@@ -64,6 +75,9 @@ func TestFormatAmount(t *testing.T) {
 		{0.00123456, "0.001235"},
 		{0.0000001, "0.0000001"},
 		{-3.5, "-3.5"},
+		{math.NaN(), "—"},
+		{math.Inf(1), "—"},
+		{math.Inf(-1), "—"},
 	}
 	for _, tc := range cases {
 		if got := formatAmount(tc.in); got != tc.want {

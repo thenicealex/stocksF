@@ -84,10 +84,10 @@ func TestProxyOnboardingCardHiddenWhenNoErrors(t *testing.T) {
 	if tt.HasText("Unable to reach market feeds") {
 		t.Errorf("onboarding error card should not appear when Errors == 0: %v", tt.Texts())
 	}
-	if tt.HasText("Network Settings") {
+	if tt.HasText("Configure proxy in Network Settings") || tt.HasText("Retry Now") {
 		t.Errorf("Network Settings button should not appear when Errors == 0: %v", tt.Texts())
 	}
-	if !tt.HasText("No quotes yet — check Proxy in tray menu") {
+	if !tt.HasText("No quotes yet — check Proxy in Network Settings") {
 		t.Errorf("expected initial empty message when Errors == 0: %v", tt.Texts())
 	}
 }

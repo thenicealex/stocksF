@@ -159,7 +159,11 @@ func (a *App) view(c *mui.Context) {
 			a.symbolHandle.SelectAll(c)
 		}
 	})
-	c.OnWindowShortcut(mui.Cmd, mui.KeyC, func() { a.copySelectedQuote(svc) })
+	c.OnWindowShortcut(mui.Cmd, mui.KeyC, func() {
+		if !a.anyTextInputFocused(c) {
+			a.copySelectedQuote(svc)
+		}
+	})
 	c.OnWindowShortcut(mui.Cmd, mui.KeyR, func() { a.refreshNow() })
 	c.OnWindowShortcut(mui.Cmd, mui.KeyComma, a.OpenSettings)
 	c.OnWindowShortcut(0, mui.KeyDown, func() {
@@ -247,7 +251,7 @@ func (a *App) detailView(c *mui.Context, t *mui.Theme, ds DesignTokens) {
 		})
 		if !ok {
 			if len(a.snap.Quotes) == 0 {
-				mui.Text(c, "No quotes yet — check Proxy in tray menu").
+				mui.Text(c, "No quotes yet — check Proxy in Network Settings").
 					FontSize(ds.FontBody).TextColor(ds.TextSecondary).SingleLine()
 			} else {
 				mui.Text(c, "Waiting for quotes…").FontSize(ds.FontBody).TextColor(ds.TextSecondary)

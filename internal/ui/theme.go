@@ -324,11 +324,6 @@ func styleGlassCard(el mui.Element, ds DesignTokens, radius float32) mui.Element
 	})
 }
 
-// secondaryInk returns the secondary text color from tokens.
-func secondaryInk(t *mui.Theme) mui.Color {
-	return tokens(t).TextSecondary
-}
-
 // flyoutSurface returns the adaptive Obsidian / Porcelain canvas tint.
 func flyoutSurface(t *mui.Theme) mui.Color {
 	return tokens(t).BgCanvas
