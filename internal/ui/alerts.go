@@ -292,13 +292,3 @@ func showAlertNotification(id, title, subtitle, body string) {
 		_ = exec.CommandContext(ctx, "osascript", "-e", appleScriptNotifyScript, "--", title, body).Run()
 	}
 }
-
-// appleScriptString escapes backslashes, quotes, and control characters for an
-// AppleScript string literal.
-func appleScriptString(s string) string {
-	s = strings.ReplaceAll(s, "\r", " ")
-	s = strings.ReplaceAll(s, "\n", " ")
-	s = strings.ReplaceAll(s, `\`, `\\`)
-	s = strings.ReplaceAll(s, `"`, `\"`)
-	return `"` + s + `"`
-}

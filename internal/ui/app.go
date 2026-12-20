@@ -59,6 +59,7 @@ type searchState struct {
 	symbolInput     string
 	symbolHint      string
 	symbolHandle    mui.Handle
+	topBarHandle    mui.Handle
 	searchFn        func(context.Context, *http.Client, string) ([]market.SearchResult, bool, error)
 	searchClient    *http.Client
 	searchQuery     string

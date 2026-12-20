@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"fmt"
 	"math"
 	"strings"
 	"time"
@@ -26,45 +25,6 @@ func trendColor(t *mui.Theme, v float64) mui.Color {
 	default:
 		return ds.TextMuted
 	}
-}
-
-// inverseColors is the tooltip's theme-turned-over pair. LightTheme and
-// DarkTheme leave Inverse/InverseText zero, so fall back exactly as MyGo's
-// own Tooltip does.
-func inverseColors(t *mui.Theme) (fill, ink mui.Color) {
-	fill, ink = t.Inverse, t.InverseText
-	if fill == mui.Transparent {
-		fill = t.Text
-	}
-	if ink == mui.Transparent {
-		ink = t.Background
-	}
-	return fill, ink
-}
-
-// sessionColors maps the backend's coarse "positive"/"warning"/"muted"
-// hint onto theme colors; the translucent pill adapts to Dark Mode.
-func sessionColors(t *mui.Theme, s market.Session) (fg, bg mui.Color) {
-	switch s.SessionColorKind() {
-	case "positive":
-		fg = t.Success
-	case "warning":
-		fg = t.Warning
-	default:
-		fg = t.TextMuted
-	}
-	if fg == mui.Transparent {
-		if t.Dark {
-			fg = mui.RGB(161, 161, 170)
-		} else {
-			fg = mui.RGB(113, 113, 122)
-		}
-	}
-	alpha := float32(0.14)
-	if t.Dark {
-		alpha = 0.24
-	}
-	return fg, fg.Alpha(alpha)
 }
 
 func sessionLabel(s market.Session) string {
@@ -282,30 +242,6 @@ func chartableHistory(s market.Series) bool {
 	}
 	first, last := s.Points[0].Time, s.Points[len(s.Points)-1].Time
 	return !first.IsZero() && !last.IsZero() && last.After(first)
-}
-
-func detailSummary(q market.Quote, s market.Series) string {
-	head := fmt.Sprintf("%s %s  %s (%s)   H %s  L %s",
-		q.Currency, formatPrice(q.Price),
-		formatChange(q.Change), formatPct(q.ChangePct),
-		formatPrice(s.Max), formatPrice(s.Min))
-	if len(s.Points) == 0 {
-		return head + "   No history"
-	}
-	if !chartableHistory(s) {
-		last := s.Points[len(s.Points)-1].Time
-		if last.IsZero() {
-			return head + "   No history"
-		}
-		return head + "   " + historyTime(last, 0)
-	}
-	first, last := s.Points[0].Time, s.Points[len(s.Points)-1].Time
-	span := last.Sub(first)
-	firstLabel, lastLabel := historyTime(first, span), historyTime(last, span)
-	if firstLabel == lastLabel {
-		return head + "   " + firstLabel
-	}
-	return head + "   " + firstLabel + " → " + lastLabel
 }
 
 func historyTime(t time.Time, span time.Duration) string {

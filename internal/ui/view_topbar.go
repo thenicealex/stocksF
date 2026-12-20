@@ -10,8 +10,15 @@ import (
 
 // ---- 1. top bar: emerald status capsule, recessed category bar & search well ----
 
+const (
+	topBarStatusHeight float32 = 28
+	topBarTabsHeight   float32 = 30
+	topBarHintHeight   float32 = 16
+	searchDropdownGap  float32 = 6
+)
+
 func (a *App) topBar(c *mui.Context, t *mui.Theme, ds DesignTokens) {
-	mui.Column(c.Key("topbar")).Gap(SpaceMD).Children(func() {
+	mui.Column(c.Key("topbar")).Bind(&a.topBarHandle).Gap(SpaceMD).Children(func() {
 		mui.Row(c.Key("statusrow")).Gap(SpaceSM).AlignItems(mui.Center).Children(func() {
 			mui.Text(c, "stocksF").FontSize(16).Bold().TextColor(ds.TextPrimary).NoWrap()
 
@@ -59,7 +66,7 @@ func (a *App) topBar(c *mui.Context, t *mui.Theme, ds DesignTokens) {
 			// Red clickable diagnostics pill appears only when errors > 0.
 			if a.snap.Errors > 0 {
 				mui.Row(c.Key("errors")).
-					Height(28).Radius(14).Padding(0, 9).Gap(4).
+					Height(topBarStatusHeight).Radius(14).Padding(0, 9).Gap(4).
 					AlignItems(mui.Center).Shrink(0).
 					Background(ds.PillDownFill).
 					Label(a.errorsText()).Tooltip("Show provider diagnostics").
@@ -76,7 +83,7 @@ func (a *App) topBar(c *mui.Context, t *mui.Theme, ds DesignTokens) {
 
 			// Circular 28x28 Refresh icon button with smooth rotation while polling.
 			refBtn := mui.Row(c.Key("refresh")).
-				Size(28, 28).Radius(14).Shrink(0).
+				Size(topBarStatusHeight, topBarStatusHeight).Radius(14).Shrink(0).
 				AlignItems(mui.Center).Justify(mui.Center).
 				Label("Refresh").Tooltip("Refresh quotes (⌘R)").
 				Focusable().OnClick(a.refreshNow)
@@ -103,7 +110,7 @@ func (a *App) topBar(c *mui.Context, t *mui.Theme, ds DesignTokens) {
 			seg := glassSegmented(c, ds, "tabs", &a.filterIdx,
 				[]string{"All", "Stocks", "Indices", "Commodities", "Forex", "Crypto"},
 				true, a.filterChanged)
-			seg.Height(30).Radius(15).DrawOver(func(p *mui.Painter, r mui.Rect) {
+			seg.Height(topBarTabsHeight).Radius(15).DrawOver(func(p *mui.Painter, r mui.Rect) {
 				pt := tokens(p.Theme())
 				paintGlassRim(p, r, r.H/2, pt.RimTop.Alpha(0.6), pt.RimBottom)
 			})
@@ -169,7 +176,7 @@ func (a *App) themeCapsuleView(c *mui.Context, ds DesignTokens) {
 		trackBg = mui.RGBA(10, 13, 20, 0.58)
 	}
 	track := mui.Row(c.Key("themeCapsule")).
-		Height(28).Width(82).Radius(14).Padding(3).Gap(2).
+		Height(topBarStatusHeight).Width(82).Radius(14).Padding(3).Gap(2).
 		AlignItems(mui.Center).Shrink(0).
 		Background(trackBg).
 		DrawOver(func(p *mui.Painter, r mui.Rect) {

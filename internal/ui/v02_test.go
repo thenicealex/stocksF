@@ -600,29 +600,13 @@ func TestDarkAwareColorsAndTrayIcon(t *testing.T) {
 		trendColor(light, -1) == trendColor(dark, -1) {
 		t.Fatal("trend colors do not follow Theme.Dark")
 	}
-	lf, lb := sessionColors(light, market.SessionRegular)
-	df, db := sessionColors(dark, market.SessionRegular)
-	if lf == df || lb == db {
-		t.Fatal("session pill colors do not follow the theme")
+	if bytes.Equal(trayStatusIconPNG(trayStatusUp, true), trayStatusIconPNG(trayStatusUp, false)) {
+		t.Fatal("tray status icon ignores the menu bar appearance")
 	}
-	if _, muted := sessionColors(light, market.SessionClosed); muted == light.Success {
-		t.Fatal("closed session must not use the positive tint")
+	if bytes.Equal(trayStatusIconPNG(trayStatusUp, true), trayStatusIconPNG(trayStatusDown, true)) {
+		t.Fatal("up/down tray status icons are identical")
 	}
-	lfill, link := inverseColors(light)
-	dfill, dink := inverseColors(dark)
-	if lfill == dfill || link == dink {
-		t.Fatal("tooltip inverse colors do not follow the theme")
-	}
-	if lfill != light.Text || link != light.Background {
-		t.Fatalf("inverse fallback wrong: %v %v", lfill, link)
-	}
-	if bytes.Equal(trayDotPNG(1, true), trayDotPNG(1, false)) {
-		t.Fatal("tray dot ignores the menu bar appearance")
-	}
-	if bytes.Equal(trayDotPNG(1, true), trayDotPNG(-1, true)) {
-		t.Fatal("up/down tray dots are identical")
-	}
-	if _, err := png.Decode(bytes.NewReader(trayDotPNG(0, false))); err != nil {
+	if _, err := png.Decode(bytes.NewReader(trayStatusIconPNG(trayStatusFlat, false))); err != nil {
 		t.Fatalf("tray icon is not a PNG: %v", err)
 	}
 }
@@ -659,12 +643,7 @@ func TestDarkViewDoesNotCrash(t *testing.T) {
 	}
 }
 
-func TestAppleScriptEscaping(t *testing.T) {
-	got := appleScriptString(`a\b"c`)
-	want := `"a\\b\"c"`
-	if got != want {
-		t.Fatalf("appleScriptString = %q, want %q", got, want)
-	}
+func TestShortErrorBounded(t *testing.T) {
 	if got := shortError(strings.Repeat("x", 200)); utf8.RuneCountInString(got) > 91 {
 		t.Fatalf("status text not bounded: %d", utf8.RuneCountInString(got))
 	}

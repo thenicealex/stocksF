@@ -143,3 +143,40 @@ func TestDetailChartCacheInvalidatesOnMinMaxChange(t *testing.T) {
 		t.Fatal("expected detailChartCache.ys to recompute when Min/Max changed")
 	}
 }
+
+func TestSearchDropdownTracksTopBarBounds(t *testing.T) {
+	store := testStore(t)
+	a := New(store, nil)
+	a.snap = testSnapshot()
+	a.recompute()
+	a.searchQuery = "a"
+	a.searchResults = fakeResults()
+
+	var barRect mui.Rect
+	var dropTop float32
+	tt := mui.NewTester(func(c *mui.Context) {
+		a.view(c)
+		barRect = a.topBarHandle.Bounds(c)
+		dropTop = a.searchDropdownTop(c, tokens(mui.LightTheme()))
+	}, 420, 720)
+	settle(tt)
+
+	if barRect.H <= 0 {
+		t.Fatalf("expected committed top bar bounds, got %+v", barRect)
+	}
+	wantWithoutHint := barRect.Y + barRect.H + searchDropdownGap
+	if dropTop != wantWithoutHint {
+		t.Fatalf("dropdownTop without hint = %v, want %v (bar=%+v)", dropTop, wantWithoutHint, barRect)
+	}
+
+	a.symbolHint = "Already on the watchlist"
+	settle(tt)
+
+	wantWithHint := barRect.Y + barRect.H + searchDropdownGap
+	if dropTop != wantWithHint {
+		t.Fatalf("dropdownTop with hint = %v, want %v (bar=%+v)", dropTop, wantWithHint, barRect)
+	}
+	if dropTop <= wantWithoutHint {
+		t.Fatalf("expected dropdownTop to move down when symbol hint appears: without=%v with=%v", wantWithoutHint, dropTop)
+	}
+}

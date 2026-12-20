@@ -309,7 +309,7 @@ func TestWatchlistRestingRowsHideActions(t *testing.T) {
 	}
 }
 
-func TestDetailSummaryAvoidsDegenerateTimeRange(t *testing.T) {
+func TestDegenerateHistoryAvoidsChart(t *testing.T) {
 	now := time.Date(2026, 12, 9, 17, 58, 0, 0, time.Local)
 	q := market.Quote{Symbol: "AAPL", Currency: "USD", Price: 232.5}
 	equalTimes := market.NewSeries([]market.Point{
@@ -318,20 +318,9 @@ func TestDetailSummaryAvoidsDegenerateTimeRange(t *testing.T) {
 	if chartableHistory(equalTimes) {
 		t.Fatal("equal first/last timestamps must not draw a chart")
 	}
-	got := detailSummary(q, equalTimes)
-	if strings.Contains(got, "→") || !strings.Contains(got, "17:58") {
-		t.Fatalf("degenerate summary = %q", got)
-	}
 	single := market.NewSeries([]market.Point{{Time: now, Value: 232.5}})
-	if chartableHistory(single) || strings.Contains(detailSummary(q, single), "→") {
-		t.Fatal("single-sample summary must not show an arrow")
-	}
-	sameMinute := market.NewSeries([]market.Point{
-		{Time: now, Value: 232.5}, {Time: now.Add(30 * time.Second), Value: 232.6},
-	})
-	if got = detailSummary(q, sameMinute); strings.Contains(got, "→") ||
-		!strings.Contains(got, "17:58") {
-		t.Fatalf("same-minute summary = %q", got)
+	if chartableHistory(single) {
+		t.Fatal("single-sample series must not draw a chart")
 	}
 
 	a := New(testStore(t), nil)
